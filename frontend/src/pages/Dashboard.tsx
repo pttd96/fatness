@@ -591,7 +591,7 @@ export function Dashboard() {
             return (
               <div
                 key={dayIndex}
-                className={`flex flex-col justify-between rounded-3xl bg-white dark:bg-slate-900 border transition-all p-6 shadow-xs ${
+                className={`flex flex-col justify-between rounded-3xl bg-white dark:bg-slate-900 border transition-all p-5 shadow-xs ${
                   isEditing
                     ? 'border-emerald-300 dark:border-emerald-700/80 ring-2 ring-emerald-500/10'
                     : 'border-slate-200/90 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700 hover:shadow-lg'
@@ -599,7 +599,7 @@ export function Dashboard() {
               >
                 <div>
                   {/* Card Header */}
-                  <div className="flex items-start justify-between gap-3 mb-4">
+                  <div className="flex items-start justify-between gap-3 mb-3">
                     <div className="flex-1">
                       <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800">
                         Day {dayIndex}
@@ -650,7 +650,13 @@ export function Dashboard() {
                   </div>
 
                   {/* Exercise Preview List */}
-                  <div className="space-y-2 mb-6">
+                  <div
+                    className={`mb-4 ${
+                      isEditing
+                        ? 'space-y-1.5'
+                        : 'divide-y divide-slate-100 dark:divide-slate-800/70'
+                    }`}
+                  >
                     {dayData.exercises.length === 0 ? (
                       <div className="text-center py-6 text-xs text-slate-400 dark:text-slate-500 italic">
                         No exercises in this session. Click "+ Add Exercise" below.
@@ -671,46 +677,40 @@ export function Dashboard() {
                             onDragOver={(e) => handleDragOver(e, dayIndex, idx)}
                             onDrop={(e) => handleDrop(e, dayIndex, idx)}
                             onDragEnd={handleDragEnd}
-                            className={`flex items-center justify-between text-xs py-2 px-3 rounded-xl border transition-all ${
-                              isBeingDragged
-                                ? 'opacity-40 bg-slate-100 dark:bg-slate-800 border-dashed border-emerald-500'
-                                : isDragOver
-                                ? 'bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-500 ring-2 ring-emerald-500/20'
-                                : isCompleted
-                                ? 'bg-emerald-50/60 dark:bg-emerald-950/30 border-emerald-300/80 dark:border-emerald-800/80'
-                                : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200/70 dark:border-slate-700/70 hover:border-slate-300 dark:hover:border-slate-600'
+                            className={`flex items-center justify-between gap-2 py-1.5 transition-colors ${
+                              isEditing
+                                ? `px-2 rounded-lg border ${
+                                    isBeingDragged
+                                      ? 'opacity-40 bg-slate-100 dark:bg-slate-800 border-dashed border-emerald-500'
+                                      : isDragOver
+                                      ? 'bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-500 ring-2 ring-emerald-500/20'
+                                      : 'bg-slate-50/80 dark:bg-slate-800/50 border-slate-200/70 dark:border-slate-700/70'
+                                  }`
+                                : `px-1.5 first:rounded-t-lg last:rounded-b-lg ${
+                                    isCompleted
+                                      ? 'bg-emerald-50/40 dark:bg-emerald-950/20 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/35'
+                                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                                  }`
                             }`}
                           >
-                            <div className="flex items-center gap-2 truncate mr-2 flex-1 min-w-0">
+                            <div className="flex items-center gap-2 min-w-0 flex-1">
                               {/* Drag Handle in Edit Mode */}
                               {isEditing && (
                                 <span
-                                  className="cursor-grab active:cursor-grabbing text-slate-400 hover:text-slate-600 dark:text-slate-500 dark:hover:text-slate-300 p-0.5"
+                                  className="cursor-grab active:cursor-grabbing text-slate-400 hover:text-slate-600 dark:text-slate-500 dark:hover:text-slate-300"
                                   title="Drag to reorder"
                                 >
                                   <GripVertical className="w-3.5 h-3.5" />
                                 </span>
                               )}
 
-                              {/* Order Badge */}
-                              <span
-                                className={`w-5 h-5 flex-shrink-0 flex items-center justify-center rounded-md text-[10px] font-mono font-bold ${
-                                  isCompleted
-                                    ? 'bg-emerald-200/80 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200'
-                                    : 'bg-slate-200/80 dark:bg-slate-700/80 text-slate-700 dark:text-slate-300'
-                                }`}
-                                title={`Exercise #${idx + 1}`}
-                              >
-                                {idx + 1}
-                              </span>
-
-                              {/* Interactive Toggle Check Button (Normal Mode) or Dot */}
+                              {/* Interactive Toggle Check Button (Normal Mode) or Status Dot */}
                               {!isEditing ? (
                                 <button
                                   type="button"
                                   onClick={() => handleToggleExerciseDone(ex)}
                                   title={isCompleted ? 'Click to mark as active' : 'Click to mark as done'}
-                                  className="focus:outline-none flex-shrink-0 p-0.5 group"
+                                  className="focus:outline-none flex-shrink-0 group"
                                 >
                                   {isCompleted ? (
                                     <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 fill-emerald-100 dark:fill-emerald-950/80 transition-transform group-hover:scale-110" />
@@ -720,16 +720,28 @@ export function Dashboard() {
                                 </button>
                               ) : (
                                 <div
-                                  className={`w-2 h-2 rounded-full flex-shrink-0 ${
+                                  className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
                                     isCompleted ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
                                   }`}
                                 />
                               )}
 
+                              {/* Subtle Tabular Order Index */}
                               <span
-                                className={`font-semibold truncate ${
+                                className={`w-4 text-right font-mono text-[11px] tabular-nums flex-shrink-0 ${
                                   isCompleted
-                                    ? 'text-slate-900 dark:text-white'
+                                    ? 'text-emerald-600/80 dark:text-emerald-400/80'
+                                    : 'text-slate-400 dark:text-slate-500'
+                                }`}
+                                title={`Exercise #${idx + 1}`}
+                              >
+                                {idx + 1}.
+                              </span>
+
+                              <span
+                                className={`text-[13px] font-medium truncate ${
+                                  isCompleted
+                                    ? 'text-slate-900 dark:text-slate-100'
                                     : 'text-slate-700 dark:text-slate-300'
                                 }`}
                               >
@@ -738,17 +750,10 @@ export function Dashboard() {
                             </div>
 
                             <div className="flex items-center gap-1.5 flex-shrink-0">
-                              <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono font-medium hidden sm:inline">
-                                {ex.target_sets}×{ex.target_reps}{' '}
-                                {ex.target_weight_kg ? `@${ex.target_weight_kg}kg` : ''}
+                              <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                                {ex.target_sets}×{ex.target_reps}
+                                {ex.target_weight_kg ? ` · ${ex.target_weight_kg}kg` : ''}
                               </span>
-
-                              {/* Done Pill Badge (when completed and not editing) */}
-                              {isCompleted && !isEditing && (
-                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100/90 dark:bg-emerald-900/60 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-800">
-                                  <Check className="w-3 h-3 stroke-[3]" /> Done
-                                </span>
-                              )}
 
                               {/* Reorder Up / Down & Remove buttons in Edit Mode */}
                               {isEditing && (
