@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useParams, Link, useNavigate } from 'react-router-dom'
+import { useParams, useNavigate } from 'react-router-dom'
 import {
   ArrowLeft,
   Check,
@@ -7,12 +7,42 @@ import {
   ChevronLeft,
   ChevronRight,
   Dumbbell,
-  Save,
-  Youtube,
   Info,
+  Plus,
+  Send,
+  X,
+  Youtube,
 } from 'lucide-react'
 import { api } from '../lib/api'
-import type { PlannedExerciseWithDetails, WeeklyPlanWithExercises } from '../types'
+import {
+  buildInitialSetRows,
+  formatSetLog,
+  normalizeNumberToken,
+  resolveDefaultReps,
+  resolveDefaultWeight,
+  type SetRowDraft,
+} from '../lib/setLogParser'
+import type {
+  BatchLogExerciseItem,
+  PlannedExerciseWithDetails,
+  WeeklyPlanWithExercises,
+} from '../types'
+
+function hydrateDraftState(loadedPlan: WeeklyPlanWithExercises) {
+  const rowsMap: Record<string, SetRowDraft[]> = {}
+  const done: Record<string, boolean> = {}
+
+  loadedPlan.exercises.forEach((ex) => {
+    rowsMap[ex.id] = buildInitialSetRows(ex.actual_log, {
+      targetSets: ex.target_sets,
+      targetReps: ex.target_reps,
+      targetWeightKg: ex.target_weight_kg,
+    })
+    done[ex.id] = ex.status === 'completed' || Boolean(ex.logged_at)
+  })
+
+  return { rowsMap, done }
+}
 
 export function Workout() {
   const { dayIndex } = useParams<{ dayIndex: string }>()
@@ -20,9 +50,12 @@ export function Workout() {
 
   const currentDayNum = parseInt(dayIndex || '1', 10)
   const [plan, setPlan] = useState<WeeklyPlanWithExercises | null>(null)
-  const [logs, setLogs] = useState<Record<string, string>>({})
-  const [savingId, setSavingId] = useState<string | null>(null)
-  const [savedSuccessId, setSavedSuccessId] = useState<string | null>(null)
+  const [setRowsMap, setSetRowsMap] = useState<Record<string, SetRowDraft[]>>({})
+  const [doneMap, setDoneMap] = useState<Record<string, boolean>>({})
+  const [isDirty, setIsDirty] = useState(false)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [submitSuccess, setSubmitSuccess] = useState(false)
+  const [submitError, setSubmitError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
@@ -39,13 +72,12 @@ export function Workout() {
         setPlan(loadedPlan)
 
         if (loadedPlan) {
-          const initialLogs: Record<string, string> = {}
-          loadedPlan.exercises.forEach((ex) => {
-            if (ex.actual_log) {
-              initialLogs[ex.id] = ex.actual_log
-            }
-          })
-          setLogs(initialLogs)
+          const { rowsMap, done } = hydrateDraftState(loadedPlan)
+          setSetRowsMap(rowsMap)
+          setDoneMap(done)
+          setIsDirty(false)
+          setSubmitSuccess(false)
+          setSubmitError(null)
         }
       } finally {
         setLoading(false)
@@ -55,98 +87,139 @@ export function Workout() {
     load()
   }, [])
 
+  // Reset transient feedback when switching days
+  useEffect(() => {
+    setSubmitSuccess(false)
+    setSubmitError(null)
+  }, [currentDayNum])
+
   const dayExercises = (plan?.exercises.filter((ex) => ex.day_index === currentDayNum) || [])
     .slice()
     .sort((a, b) => (a.exercise_order || 0) - (b.exercise_order || 0))
   const dayLabel = dayExercises[0]?.day_label || `Day ${currentDayNum}`
-  const completedCount = dayExercises.filter(
-    (ex) => ex.status === 'completed' || Boolean(ex.logged_at)
-  ).length
+  const doneCount = dayExercises.filter((ex) => Boolean(doneMap[ex.id])).length
 
-  const allDayIndexes = Array.from(new Set(plan?.exercises.map((e) => e.day_index) || [])).sort((a, b) => a - b)
+  const allDayIndexes = Array.from(new Set(plan?.exercises.map((e) => e.day_index) || [])).sort(
+    (a, b) => a - b
+  )
   const currentIdxPos = allDayIndexes.indexOf(currentDayNum)
   const prevDay = currentIdxPos > 0 ? allDayIndexes[currentIdxPos - 1] : null
   const nextDay = currentIdxPos < allDayIndexes.length - 1 ? allDayIndexes[currentIdxPos + 1] : null
 
-  const handleLogChange = (exerciseId: string, val: string) => {
-    setLogs((prev) => ({ ...prev, [exerciseId]: val }))
-  }
-
-  const handleSaveLog = async (exercise: PlannedExerciseWithDetails) => {
-    const text = logs[exercise.id] || ''
-    setSavingId(exercise.id)
-
-    try {
-      const trimmedText = text.trim() ? text.trim() : null
-      await api.logs.updateLog(exercise.id, {
-        actual_log: trimmedText,
-        status: 'completed',
-      })
-
-      // Keep local plan state synced
-      if (plan) {
-        const updatedExercises = plan.exercises.map((e) =>
-          e.id === exercise.id
-            ? {
-                ...e,
-                status: 'completed' as const,
-                actual_log: trimmedText,
-                logged_at: e.logged_at || new Date().toISOString(),
-              }
-            : e
-        )
-        const updatedPlan = { ...plan, exercises: updatedExercises }
-        setPlan(updatedPlan)
-        try {
-          localStorage.setItem('fatness_current_plan', JSON.stringify(updatedPlan))
-        } catch {}
-      }
-
-      setSavedSuccessId(exercise.id)
-      setTimeout(() => setSavedSuccessId(null), 2500)
-    } catch (err: any) {
-      alert(`Failed to save log: ${err.message}`)
-    } finally {
-      setSavingId(null)
+  const confirmNavigation = (to: string) => {
+    if (isDirty) {
+      const ok = window.confirm('You have unsubmitted workout changes. Leave without submitting?')
+      if (!ok) return
     }
+    if (plan) {
+      const { rowsMap, done } = hydrateDraftState(plan)
+      setSetRowsMap(rowsMap)
+      setDoneMap(done)
+      setIsDirty(false)
+    }
+    navigate(to)
   }
 
-  const handleUnmarkLog = async (exercise: PlannedExerciseWithDetails) => {
-    setSavingId(exercise.id)
+  const getRowsForExercise = (exercise: PlannedExerciseWithDetails): SetRowDraft[] => {
+    return (
+      setRowsMap[exercise.id] ||
+      buildInitialSetRows(exercise.actual_log, {
+        targetSets: exercise.target_sets,
+        targetReps: exercise.target_reps,
+        targetWeightKg: exercise.target_weight_kg,
+      })
+    )
+  }
+
+  const handleSetFieldChange = (
+    exercise: PlannedExerciseWithDetails,
+    rowIndex: number,
+    field: 'weightKg' | 'reps',
+    value: string
+  ) => {
+    setSetRowsMap((prev) => {
+      const current = prev[exercise.id] ? [...prev[exercise.id]] : getRowsForExercise(exercise)
+      current[rowIndex] = { ...current[rowIndex], [field]: value }
+      return { ...prev, [exercise.id]: current }
+    })
+    setIsDirty(true)
+    setSubmitSuccess(false)
+    setSubmitError(null)
+  }
+
+  const handleAddSet = (exercise: PlannedExerciseWithDetails) => {
+    setSetRowsMap((prev) => {
+      const current = prev[exercise.id] ? [...prev[exercise.id]] : getRowsForExercise(exercise)
+      return {
+        ...prev,
+        [exercise.id]: [...current, { reps: '', weightKg: '' }],
+      }
+    })
+    setIsDirty(true)
+    setSubmitSuccess(false)
+    setSubmitError(null)
+  }
+
+  const handleRemoveSet = (exercise: PlannedExerciseWithDetails, rowIndex: number) => {
+    setSetRowsMap((prev) => {
+      const current = prev[exercise.id] ? [...prev[exercise.id]] : getRowsForExercise(exercise)
+      if (current.length <= 1) return prev
+      const next = current.filter((_, idx) => idx !== rowIndex)
+      return { ...prev, [exercise.id]: next }
+    })
+    setIsDirty(true)
+    setSubmitSuccess(false)
+    setSubmitError(null)
+  }
+
+  const handleToggleDone = (exerciseId: string) => {
+    setDoneMap((prev) => ({ ...prev, [exerciseId]: !prev[exerciseId] }))
+    setIsDirty(true)
+    setSubmitSuccess(false)
+    setSubmitError(null)
+  }
+
+  const handleSubmitWorkout = async () => {
+    if (!plan || dayExercises.length === 0) return
+
+    setIsSubmitting(true)
+    setSubmitError(null)
+    setSubmitSuccess(false)
 
     try {
-      await api.logs.updateLog(exercise.id, {
-        actual_log: null,
-        status: 'active',
+      const items: BatchLogExerciseItem[] = dayExercises.map((ex) => {
+        const isDone = Boolean(doneMap[ex.id])
+        const rows = getRowsForExercise(ex)
+        const actualLog = isDone
+          ? formatSetLog(rows, {
+              targetSets: ex.target_sets,
+              targetReps: ex.target_reps,
+              targetWeightKg: ex.target_weight_kg,
+            })
+          : null
+
+        return {
+          planned_exercise_id: ex.id,
+          status: isDone ? 'completed' : 'active',
+          actual_log: actualLog,
+        }
       })
 
-      if (plan) {
-        const updatedExercises = plan.exercises.map((e) =>
-          e.id === exercise.id
-            ? {
-                ...e,
-                status: 'active' as const,
-                actual_log: null,
-                logged_at: null,
-              }
-            : e
-        )
-        const updatedPlan = { ...plan, exercises: updatedExercises }
-        setPlan(updatedPlan)
-        try {
-          localStorage.setItem('fatness_current_plan', JSON.stringify(updatedPlan))
-        } catch {}
-      }
+      const updatedPlan = await api.logs.batchUpdate(plan.id, items)
+      setPlan(updatedPlan)
+      const { rowsMap, done } = hydrateDraftState(updatedPlan)
+      setSetRowsMap(rowsMap)
+      setDoneMap(done)
+      setIsDirty(false)
+      setSubmitSuccess(true)
 
-      setLogs((prev) => {
-        const next = { ...prev }
-        delete next[exercise.id]
-        return next
-      })
+      try {
+        localStorage.setItem('fatness_current_plan', JSON.stringify(updatedPlan))
+      } catch {}
     } catch (err: any) {
-      alert(`Failed to unmark: ${err.message}`)
+      setSubmitError(err.message || 'Failed to submit workout logs')
     } finally {
-      setSavingId(null)
+      setIsSubmitting(false)
     }
   }
 
@@ -187,21 +260,23 @@ export function Workout() {
   }
 
   return (
-    <div className="max-w-4xl mx-auto space-y-4 pb-20">
+    <div className="max-w-4xl mx-auto space-y-4 pb-24">
       {/* Header & Day Nav */}
       <div className="flex items-center justify-between">
-        <Link
-          to="/dashboard"
+        <button
+          type="button"
+          onClick={() => confirmNavigation('/dashboard')}
           className="inline-flex items-center gap-2 text-sm font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
         >
           <ArrowLeft className="w-4 h-4" /> Back to Dashboard
-        </Link>
+        </button>
 
         {/* Previous / Next Day Quick Switcher */}
         <div className="flex items-center gap-2">
           {prevDay !== null && (
             <button
-              onClick={() => navigate(`/workout/${prevDay}`)}
+              type="button"
+              onClick={() => confirmNavigation(`/workout/${prevDay}`)}
               className="p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 text-slate-700 dark:text-slate-200 transition-all text-xs font-semibold flex items-center gap-1 shadow-xs"
             >
               <ChevronLeft className="w-3.5 h-3.5" /> Day {prevDay}
@@ -209,7 +284,8 @@ export function Workout() {
           )}
           {nextDay !== null && (
             <button
-              onClick={() => navigate(`/workout/${nextDay}`)}
+              type="button"
+              onClick={() => confirmNavigation(`/workout/${nextDay}`)}
               className="p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 text-slate-700 dark:text-slate-200 transition-all text-xs font-semibold flex items-center gap-1 shadow-xs"
             >
               Day {nextDay} <ChevronRight className="w-3.5 h-3.5" />
@@ -226,13 +302,13 @@ export function Workout() {
           {dayExercises.length > 0 && (
             <span
               className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold border ${
-                completedCount === dayExercises.length
+                doneCount === dayExercises.length
                   ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
               }`}
             >
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              {completedCount}/{dayExercises.length} done
+              {doneCount}/{dayExercises.length} done
             </span>
           )}
         </div>
@@ -242,41 +318,46 @@ export function Workout() {
       </div>
 
       {/* Exercises List */}
-      <div className="space-y-2.5">
+      <div className="space-y-3">
         {dayExercises.length === 0 ? (
           <div className="text-center py-10 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-medium text-sm">
             No exercises scheduled for this day.
           </div>
         ) : (
           dayExercises.map((exercise, idx) => {
-            const isCompleted = exercise.status === 'completed' || Boolean(exercise.logged_at)
-            const isSaving = savingId === exercise.id
-            const isJustSaved = savedSuccessId === exercise.id
+            const isDone = Boolean(doneMap[exercise.id])
+            const rows = getRowsForExercise(exercise)
+            const defaultReps = resolveDefaultReps(exercise.target_reps)
+            const defaultWeight = resolveDefaultWeight(exercise.target_weight_kg)
+            const weightPlaceholder = normalizeNumberToken(defaultWeight)
+            const repsPlaceholder = String(defaultReps)
+            const serializedPreview = formatSetLog(rows, {
+              targetSets: exercise.target_sets,
+              targetReps: exercise.target_reps,
+              targetWeightKg: exercise.target_weight_kg,
+            })
 
             return (
               <div
                 key={exercise.id}
                 className={`rounded-2xl border transition-all px-4 py-3 shadow-2xs ${
-                  isCompleted
-                    ? 'bg-emerald-50/30 dark:bg-emerald-950/15 border-emerald-300/90 dark:border-emerald-800/80'
+                  isDone
+                    ? 'bg-emerald-50/35 dark:bg-emerald-950/15 border-emerald-300/90 dark:border-emerald-800/80'
                     : 'bg-white dark:bg-slate-900 border-slate-200/90 dark:border-slate-800'
                 }`}
               >
-                {/* Row 1: Index, Name, Muscle, Inline Targets, Form Link */}
+                {/* Row 1: Index, Name, Muscle, Inline Targets, Form Link, Local Done Toggle */}
                 <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <span
                       className={`w-5 text-center font-mono text-xs font-bold flex-shrink-0 ${
-                        isCompleted
+                        isDone
                           ? 'text-emerald-600 dark:text-emerald-400'
                           : 'text-slate-400 dark:text-slate-500'
                       }`}
                     >
                       {idx + 1}
                     </span>
-                    {isCompleted && (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
-                    )}
                     <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
                       {exercise.exercise_name}
                     </h2>
@@ -308,6 +389,20 @@ export function Workout() {
                         <span className="hidden sm:inline">Form</span>
                       </a>
                     )}
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggleDone(exercise.id)}
+                      title={isDone ? 'Click to unmark Done (local until Submit)' : 'Mark exercise as Done (local until Submit)'}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
+                        isDone
+                          ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-2xs'
+                          : 'bg-slate-100 hover:bg-emerald-50 dark:bg-slate-800 dark:hover:bg-emerald-950/60 text-slate-700 hover:text-emerald-700 dark:text-slate-300 dark:hover:text-emerald-300 border border-slate-200 dark:border-slate-700 hover:border-emerald-300 dark:hover:border-emerald-800'
+                      }`}
+                    >
+                      <Check className="w-3.5 h-3.5 stroke-[3]" />
+                      {isDone ? 'Done' : 'Mark Done'}
+                    </button>
                   </div>
                 </div>
 
@@ -319,70 +414,94 @@ export function Workout() {
                   </p>
                 )}
 
-                {/* Row 2: Slim 1-line Remark Input + Done/Save/Undo Actions */}
-                <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 flex flex-col sm:flex-row sm:items-center gap-2">
-                  <input
-                    type="text"
-                    value={logs[exercise.id] ?? ''}
-                    onChange={(e) => handleLogChange(exercise.id, e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !isSaving) {
-                        e.preventDefault()
-                        handleSaveLog(exercise)
-                      }
-                    }}
-                    placeholder="Optional remarks (e.g. 4×8 @ 82.5kg, felt strong)"
-                    className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-slate-50/70 dark:bg-slate-800/70 focus:bg-white dark:focus:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 text-xs outline-none transition-all"
-                  />
-
-                  <div className="flex items-center justify-end gap-2 flex-shrink-0">
-                    {exercise.logged_at && (
-                      <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium tabular-nums">
-                        {new Date(exercise.logged_at).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
+                {/* Per-Set Weight & Reps Table (Always Visible, Compact) */}
+                <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 pl-0 sm:pl-7 space-y-1.5">
+                  {rows.map((row, rowIdx) => (
+                    <div
+                      key={rowIdx}
+                      className="flex items-center gap-2 text-xs"
+                    >
+                      <span className="w-11 font-mono text-[11px] font-semibold text-slate-400 dark:text-slate-500 tabular-nums flex-shrink-0">
+                        Set {rowIdx + 1}
                       </span>
-                    )}
 
-                    {isCompleted && (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          step="any"
+                          min="0"
+                          aria-label={`${exercise.exercise_name} Set ${rowIdx + 1} weight (kg)`}
+                          value={row.weightKg}
+                          onChange={(e) =>
+                            handleSetFieldChange(exercise, rowIdx, 'weightKg', e.target.value)
+                          }
+                          placeholder={weightPlaceholder}
+                          className="w-20 px-2 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono text-xs text-center tabular-nums outline-none transition-all"
+                        />
+                        <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
+                          kg
+                        </span>
+                      </div>
+
+                      <span className="text-slate-300 dark:text-slate-600 font-bold">×</span>
+
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          min="0"
+                          aria-label={`${exercise.exercise_name} Set ${rowIdx + 1} reps`}
+                          value={row.reps}
+                          onChange={(e) =>
+                            handleSetFieldChange(exercise, rowIdx, 'reps', e.target.value)
+                          }
+                          placeholder={repsPlaceholder}
+                          className="w-16 px-2 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono text-xs text-center tabular-nums outline-none transition-all"
+                        />
+                        <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
+                          reps
+                        </span>
+                      </div>
+
                       <button
                         type="button"
-                        onClick={() => handleUnmarkLog(exercise)}
-                        disabled={isSaving}
-                        title="Unmark as done"
-                        className="px-2 py-1.5 rounded-lg text-xs font-semibold text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
+                        onClick={() => handleRemoveSet(exercise, rowIdx)}
+                        disabled={rows.length <= 1}
+                        title={
+                          rows.length <= 1 ? 'At least 1 set is required' : `Remove Set ${rowIdx + 1}`
+                        }
+                        className={`ml-auto p-1 rounded-md transition-colors ${
+                          rows.length <= 1
+                            ? 'text-slate-200 dark:text-slate-700 cursor-not-allowed'
+                            : 'text-slate-400 hover:text-rose-600 dark:text-slate-500 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                        }`}
                       >
-                        Undo
+                        <X className="w-3.5 h-3.5" />
                       </button>
-                    )}
+                    </div>
+                  ))}
 
+                  {/* Add Set + Compact Format Preview / Hint */}
+                  <div className="flex items-center justify-between pt-1">
                     <button
                       type="button"
-                      onClick={() => handleSaveLog(exercise)}
-                      disabled={isSaving}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
-                        isCompleted && !isJustSaved
-                          ? 'bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                          : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-2xs'
-                      }`}
+                      onClick={() => handleAddSet(exercise)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors"
                     >
-                      {isSaving ? (
-                        'Saving...'
-                      ) : isJustSaved ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 stroke-[3]" /> Saved!
-                        </>
-                      ) : isCompleted ? (
-                        <>
-                          <Save className="w-3.5 h-3.5" /> Update
-                        </>
-                      ) : (
-                        <>
-                          <Check className="w-3.5 h-3.5 stroke-[3]" /> Mark Done
-                        </>
-                      )}
+                      <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                      Add Set
                     </button>
+
+                    <div className="flex items-center gap-2 text-[11px] text-slate-400 dark:text-slate-500">
+                      <span className="hidden sm:inline">Blank = as planned</span>
+                      <span
+                        className="font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400"
+                        title="Saved log value when marked Done"
+                      >
+                        {serializedPreview}
+                      </span>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -390,6 +509,53 @@ export function Workout() {
           })
         )}
       </div>
+
+      {/* Bottom Batch Submit Bar */}
+      {dayExercises.length > 0 && (
+        <div className="sticky bottom-16 md:bottom-4 z-30 pt-2">
+          {submitError && (
+            <div className="mb-2 px-4 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold">
+              {submitError}
+            </div>
+          )}
+
+          <div className="rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-700 shadow-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 text-xs">
+              <span className="font-bold text-slate-800 dark:text-slate-100">
+                {doneCount} / {dayExercises.length} exercises marked Done
+              </span>
+              {isDirty ? (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                  Unsaved changes
+                </span>
+              ) : submitSuccess ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                  <CheckCircle2 className="w-3 h-3" /> Submitted
+                </span>
+              ) : null}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleSubmitWorkout}
+              disabled={isSubmitting}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white font-bold text-xs shadow-md shadow-emerald-600/20 transition-all"
+            >
+              {isSubmitting ? (
+                <>
+                  <div className="animate-spin rounded-full h-3.5 w-3.5 border-b-2 border-white" />
+                  Submitting...
+                </>
+              ) : (
+                <>
+                  <Send className="w-3.5 h-3.5" />
+                  Submit Workout
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

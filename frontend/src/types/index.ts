@@ -178,6 +178,16 @@ export interface LogExercisePayload {
   status?: 'active' | 'completed'
 }
 
+export interface BatchLogExerciseItem {
+  planned_exercise_id: string
+  status: 'active' | 'completed'
+  actual_log: string | null
+}
+
+export interface BatchLogExercisesRequest {
+  items: BatchLogExerciseItem[]
+}
+
 export interface NotificationListResponse {
   notifications: Notification[]
   unread_count: number

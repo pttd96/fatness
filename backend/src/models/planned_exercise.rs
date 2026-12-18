@@ -49,3 +49,17 @@ pub struct LogExerciseRequest {
     pub actual_log: Option<String>,
     pub status: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchLogExerciseItem {
+    pub planned_exercise_id: Uuid,
+    #[serde(default)]
+    pub actual_log: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchLogExercisesRequest {
+    pub items: Vec<BatchLogExerciseItem>,
+}

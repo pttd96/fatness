@@ -1,6 +1,7 @@
 import { supabase } from './supabase'
 import type {
   AddExerciseToDayRequest,
+  BatchLogExerciseItem,
   ClientLookupResponse,
   CreatePlanRequest,
   Exercise,
@@ -184,6 +185,11 @@ export const api = {
         }
       )
     },
+    batchUpdate: (planId: string, items: BatchLogExerciseItem[]) =>
+      apiFetch<WeeklyPlanWithExercises>(`/plans/${planId}/logs`, {
+        method: 'PUT',
+        body: JSON.stringify({ items }),
+      }),
     deletePlannedExercise: (plannedExerciseId: string) =>
       apiFetch<void>(`/planned-exercises/${plannedExerciseId}`, {
         method: 'DELETE',

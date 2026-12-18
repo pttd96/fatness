@@ -243,49 +243,6 @@ export function Dashboard() {
     }
   }
 
-  // 1-Click Toggle Exercise Done / Active
-  const handleToggleExerciseDone = async (exercise: PlannedExerciseWithDetails) => {
-    if (!plan || isEditing) return
-    const isCompleted = exercise.status === 'completed' || Boolean(exercise.logged_at)
-    const nextStatus = isCompleted ? 'active' : 'completed'
-
-    const updatedExercises = plan.exercises.map((e) =>
-      e.id === exercise.id
-        ? {
-            ...e,
-            status: nextStatus as 'active' | 'completed',
-            actual_log: nextStatus === 'completed' ? (e.actual_log || null) : null,
-            logged_at: nextStatus === 'completed' ? (e.logged_at || new Date().toISOString()) : null,
-          }
-        : e
-    )
-
-    const updatedPlan: WeeklyPlanWithExercises = {
-      ...plan,
-      exercises: updatedExercises,
-    }
-
-    setPlan(updatedPlan)
-    try {
-      localStorage.setItem('fatness_current_plan', JSON.stringify(updatedPlan))
-    } catch {}
-
-    showNotice(
-      nextStatus === 'completed'
-        ? `✓ ${exercise.exercise_name} marked as Done!`
-        : `${exercise.exercise_name} marked as Active.`
-    )
-
-    try {
-      await api.logs.updateLog(exercise.id, {
-        status: nextStatus,
-        actual_log: nextStatus === 'completed' ? (exercise.actual_log || null) : null,
-      })
-    } catch (err) {
-      console.warn('Failed to update exercise status on backend:', err)
-    }
-  }
-
   // Remove exercise from plan
   const handleRemoveExercise = async (exerciseId: string) => {
     if (!plan) return
@@ -688,8 +645,8 @@ export function Dashboard() {
                                   }`
                                 : `px-1.5 first:rounded-t-lg last:rounded-b-lg ${
                                     isCompleted
-                                      ? 'bg-emerald-50/40 dark:bg-emerald-950/20 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/35'
-                                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                                      ? 'bg-emerald-50/40 dark:bg-emerald-950/20'
+                                      : ''
                                   }`
                             }`}
                           >
@@ -704,20 +661,19 @@ export function Dashboard() {
                                 </span>
                               )}
 
-                              {/* Interactive Toggle Check Button (Normal Mode) or Status Dot */}
+                              {/* Read-Only Status Indicator (Normal Mode) or Status Dot (Edit Mode) */}
                               {!isEditing ? (
-                                <button
-                                  type="button"
-                                  onClick={() => handleToggleExerciseDone(ex)}
-                                  title={isCompleted ? 'Click to mark as active' : 'Click to mark as done'}
-                                  className="focus:outline-none flex-shrink-0 group"
-                                >
-                                  {isCompleted ? (
-                                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 fill-emerald-100 dark:fill-emerald-950/80 transition-transform group-hover:scale-110" />
-                                  ) : (
-                                    <Circle className="w-4 h-4 text-slate-300 dark:text-slate-600 group-hover:text-emerald-500 transition-colors" />
-                                  )}
-                                </button>
+                                isCompleted ? (
+                                  <CheckCircle2
+                                    className="w-4 h-4 text-emerald-600 dark:text-emerald-400 fill-emerald-100 dark:fill-emerald-950/80 flex-shrink-0"
+                                    aria-label="Completed"
+                                  />
+                                ) : (
+                                  <Circle
+                                    className="w-4 h-4 text-slate-300 dark:text-slate-600 flex-shrink-0"
+                                    aria-label="Not yet logged"
+                                  />
+                                )
                               ) : (
                                 <div
                                   className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${

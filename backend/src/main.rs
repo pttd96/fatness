@@ -114,6 +114,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/plans/{id}/reorder",
             put(handlers::plans::reorder_planned_exercises),
         )
+        .route(
+            "/plans/{id}/logs",
+            put(handlers::logs::batch_log_exercises),
+        )
         .route("/plans/generate", post(handlers::plans::generate_plan))
         // Planned exercise routes
         .route(
