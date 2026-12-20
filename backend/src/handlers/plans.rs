@@ -37,6 +37,32 @@ pub(crate) fn validate_rest_seconds(val: Option<i32>) -> Result<Option<i32>, App
     Ok(val)
 }
 
+pub(crate) fn validate_cardio_targets(
+    duration_minutes: Option<i32>,
+    distance_km: Option<f32>,
+    intensity: Option<&str>,
+) -> Result<(Option<i32>, Option<f32>, Option<String>), AppError> {
+    if let Some(dur) = duration_minutes {
+        if dur <= 0 {
+            return Err(AppError::BadRequest(
+                "target_duration_minutes must be greater than 0".to_string(),
+            ));
+        }
+    }
+    if let Some(dist) = distance_km {
+        if !dist.is_finite() || dist < 0.0 {
+            return Err(AppError::BadRequest(
+                "target_distance_km must be greater than or equal to 0".to_string(),
+            ));
+        }
+    }
+    let cleaned_intensity = intensity
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    Ok((duration_minutes, distance_km, cleaned_intensity))
+}
+
 /// Clears `superset_group` on any group within a day that has fewer than 2 exercises.
 /// Intentionally preserves `rest_seconds` since solo exercises also support rest times.
 pub(crate) async fn dissolve_singleton_supersets(
@@ -93,10 +119,11 @@ pub async fn get_current_plan(
         r#"
         SELECT pe.id, pe.weekly_plan_id, pe.exercise_id, pe.day_label, pe.day_index,
                pe.exercise_order, pe.target_sets, pe.target_reps, pe.target_weight_kg,
+               pe.target_duration_minutes, pe.target_distance_km, pe.target_intensity,
                pe.coaching_notes, pe.actual_log, pe.logged_at,
                pe.status, pe.created_by, pe.updated_by,
                pe.superset_group, pe.rest_seconds,
-               e.name AS exercise_name, e.muscle_group, e.youtube_url
+               e.name AS exercise_name, e.exercise_type, e.muscle_group, e.youtube_url
         FROM public.planned_exercises pe
         JOIN public.exercises e ON e.id = pe.exercise_id
         WHERE pe.weekly_plan_id = $1
@@ -132,10 +159,11 @@ pub async fn get_plan(
         r#"
         SELECT pe.id, pe.weekly_plan_id, pe.exercise_id, pe.day_label, pe.day_index,
                pe.exercise_order, pe.target_sets, pe.target_reps, pe.target_weight_kg,
+               pe.target_duration_minutes, pe.target_distance_km, pe.target_intensity,
                pe.coaching_notes, pe.actual_log, pe.logged_at,
                pe.status, pe.created_by, pe.updated_by,
                pe.superset_group, pe.rest_seconds,
-               e.name AS exercise_name, e.muscle_group, e.youtube_url
+               e.name AS exercise_name, e.exercise_type, e.muscle_group, e.youtube_url
         FROM public.planned_exercises pe
         JOIN public.exercises e ON e.id = pe.exercise_id
         WHERE pe.weekly_plan_id = $1
@@ -257,16 +285,24 @@ pub async fn create_plan(
         let actual_log = ex.actual_log.as_deref().filter(|s| !s.trim().is_empty());
         let superset_group = normalize_superset_group(ex.superset_group.as_deref());
         let rest_seconds = validate_rest_seconds(ex.rest_seconds)?;
+        let (target_duration_minutes, target_distance_km, target_intensity) =
+            validate_cardio_targets(
+                ex.target_duration_minutes,
+                ex.target_distance_km,
+                ex.target_intensity.as_deref(),
+            )?;
         let status = if actual_log.is_some() { "completed" } else { "active" };
 
         sqlx::query(
             r#"
             INSERT INTO public.planned_exercises (
                 weekly_plan_id, exercise_id, day_label, day_index, exercise_order,
-                target_sets, target_reps, target_weight_kg, coaching_notes, actual_log, logged_at,
+                target_sets, target_reps, target_weight_kg,
+                target_duration_minutes, target_distance_km, target_intensity,
+                coaching_notes, actual_log, logged_at,
                 status, created_by, updated_by, superset_group, rest_seconds
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $10 IS NOT NULL THEN now() ELSE NULL END, $11, $12, $12, $13, $14)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, CASE WHEN $13 IS NOT NULL THEN now() ELSE NULL END, $14, $15, $15, $16, $17)
             "#,
         )
         .bind(plan.id)
@@ -277,6 +313,9 @@ pub async fn create_plan(
         .bind(ex.target_sets)
         .bind(target_reps)
         .bind(ex.target_weight_kg)
+        .bind(target_duration_minutes)
+        .bind(target_distance_km)
+        .bind(&target_intensity)
         .bind(coaching_notes)
         .bind(actual_log)
         .bind(status)
@@ -294,10 +333,11 @@ pub async fn create_plan(
         r#"
         SELECT pe.id, pe.weekly_plan_id, pe.exercise_id, pe.day_label, pe.day_index,
                pe.exercise_order, pe.target_sets, pe.target_reps, pe.target_weight_kg,
+               pe.target_duration_minutes, pe.target_distance_km, pe.target_intensity,
                pe.coaching_notes, pe.actual_log, pe.logged_at,
                pe.status, pe.created_by, pe.updated_by,
                pe.superset_group, pe.rest_seconds,
-               e.name AS exercise_name, e.muscle_group, e.youtube_url
+               e.name AS exercise_name, e.exercise_type, e.muscle_group, e.youtube_url
         FROM public.planned_exercises pe
         JOIN public.exercises e ON e.id = pe.exercise_id
         WHERE pe.weekly_plan_id = $1
@@ -421,16 +461,23 @@ pub async fn add_planned_exercise(
     let actual_log = payload.actual_log.as_deref().filter(|s| !s.trim().is_empty());
     let superset_group = normalize_superset_group(payload.superset_group.as_deref());
     let rest_seconds = validate_rest_seconds(payload.rest_seconds)?;
+    let (target_duration_minutes, target_distance_km, target_intensity) = validate_cardio_targets(
+        payload.target_duration_minutes,
+        payload.target_distance_km,
+        payload.target_intensity.as_deref(),
+    )?;
 
     let email = auth_user.email.clone();
     let inserted_id = sqlx::query_scalar::<_, Uuid>(
         r#"
         INSERT INTO public.planned_exercises (
             weekly_plan_id, exercise_id, day_label, day_index, exercise_order,
-            target_sets, target_reps, target_weight_kg, coaching_notes, actual_log, logged_at,
+            target_sets, target_reps, target_weight_kg,
+            target_duration_minutes, target_distance_km, target_intensity,
+            coaching_notes, actual_log, logged_at,
             status, created_by, updated_by, superset_group, rest_seconds
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $10 IS NOT NULL THEN now() ELSE NULL END, 'active', $11, $11, $12, $13)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, CASE WHEN $13 IS NOT NULL THEN now() ELSE NULL END, 'active', $14, $14, $15, $16)
         RETURNING id
         "#,
     )
@@ -442,6 +489,9 @@ pub async fn add_planned_exercise(
     .bind(payload.target_sets)
     .bind(target_reps)
     .bind(payload.target_weight_kg)
+    .bind(target_duration_minutes)
+    .bind(target_distance_km)
+    .bind(&target_intensity)
     .bind(coaching_notes)
     .bind(actual_log)
     .bind(&email)
@@ -454,10 +504,11 @@ pub async fn add_planned_exercise(
         r#"
         SELECT pe.id, pe.weekly_plan_id, pe.exercise_id, pe.day_label, pe.day_index,
                pe.exercise_order, pe.target_sets, pe.target_reps, pe.target_weight_kg,
+               pe.target_duration_minutes, pe.target_distance_km, pe.target_intensity,
                pe.coaching_notes, pe.actual_log, pe.logged_at,
                pe.status, pe.created_by, pe.updated_by,
                pe.superset_group, pe.rest_seconds,
-               e.name AS exercise_name, e.muscle_group, e.youtube_url
+               e.name AS exercise_name, e.exercise_type, e.muscle_group, e.youtube_url
         FROM public.planned_exercises pe
         JOIN public.exercises e ON e.id = pe.exercise_id
         WHERE pe.id = $1
@@ -556,10 +607,11 @@ pub async fn reorder_planned_exercises(
         r#"
         SELECT pe.id, pe.weekly_plan_id, pe.exercise_id, pe.day_label, pe.day_index,
                pe.exercise_order, pe.target_sets, pe.target_reps, pe.target_weight_kg,
+               pe.target_duration_minutes, pe.target_distance_km, pe.target_intensity,
                pe.coaching_notes, pe.actual_log, pe.logged_at,
                pe.status, pe.created_by, pe.updated_by,
                pe.superset_group, pe.rest_seconds,
-               e.name AS exercise_name, e.muscle_group, e.youtube_url
+               e.name AS exercise_name, e.exercise_type, e.muscle_group, e.youtube_url
         FROM public.planned_exercises pe
         JOIN public.exercises e ON e.id = pe.exercise_id
         WHERE pe.weekly_plan_id = $1

@@ -17,6 +17,8 @@ interface ExerciseComboboxProps {
 
 function getMuscleGroupBadge(mg: string): string {
   switch (mg.toLowerCase()) {
+    case 'cardio':
+      return 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/60 dark:text-orange-300 dark:border-orange-800'
     case 'chest':
       return 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800'
     case 'back':
@@ -61,7 +63,7 @@ export function ExerciseCombobox({
 
   const effectiveExerciseName = selectedExercise?.name || selectedExerciseName || ''
 
-  // Filter exercises based on query (name or muscle group)
+  // Filter exercises based on query (name, exercise_type, or muscle group)
   const filteredExercises = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     if (!q) {
@@ -70,7 +72,8 @@ export function ExerciseCombobox({
     return exercises.filter(
       (e) =>
         e.name.toLowerCase().includes(q) ||
-        e.muscle_group.toLowerCase().includes(q)
+        (e.exercise_type || '').toLowerCase().includes(q) ||
+        (e.muscle_group || '').toLowerCase().includes(q)
     )
   }, [exercises, searchQuery])
 
@@ -269,14 +272,37 @@ export function ExerciseCombobox({
                       <span className="truncate">{exercise.name}</span>
                     </div>
 
-                    <div className="flex items-center gap-2 flex-shrink-0">
-                      <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider border ${getMuscleGroupBadge(
-                          exercise.muscle_group
-                        )}`}
-                      >
-                        {exercise.muscle_group}
-                      </span>
+                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                      {exercise.exercise_type === 'cardio' ? (
+                        <>
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider border ${getMuscleGroupBadge(
+                              'cardio'
+                            )}`}
+                          >
+                            cardio
+                          </span>
+                          {exercise.muscle_group && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider border ${getMuscleGroupBadge(
+                                exercise.muscle_group
+                              )}`}
+                            >
+                              {exercise.muscle_group}
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        exercise.muscle_group && (
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider border ${getMuscleGroupBadge(
+                              exercise.muscle_group
+                            )}`}
+                          >
+                            {exercise.muscle_group}
+                          </span>
+                        )
+                      )}
                       {isSelected && (
                         <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                       )}

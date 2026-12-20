@@ -4,6 +4,7 @@ export const MOCK_EXERCISES: Exercise[] = [
   {
     id: 'e1',
     name: 'Barbell Bench Press',
+    exercise_type: 'strength',
     muscle_group: 'chest',
     description: 'Lie on a flat bench. Grip the barbell with hands slightly wider than shoulder width. Lower the bar smoothly to your mid-chest, then press forcefully back up until elbows lock.',
     notes: 'Keep shoulder blades retracted and feet planted firmly on the floor. Avoid bouncing off chest.',
@@ -14,6 +15,7 @@ export const MOCK_EXERCISES: Exercise[] = [
   {
     id: 'e2',
     name: 'Incline Dumbbell Press',
+    exercise_type: 'strength',
     muscle_group: 'chest',
     description: 'Set bench to 30-45 degrees. Press dumbbells up over upper chest with palms facing forward.',
     notes: 'Targets clavicular head of the pectoralis major.',
@@ -24,6 +26,7 @@ export const MOCK_EXERCISES: Exercise[] = [
   {
     id: 'e3',
     name: 'Overhead Press (OHP)',
+    exercise_type: 'strength',
     muscle_group: 'shoulders',
     description: 'Stand with bar resting on front delts. Press bar directly upward in a straight line, shifting head back slightly to clear the bar.',
     notes: 'Squeeze glutes and core to avoid hyperextending the lower back.',
@@ -34,6 +37,7 @@ export const MOCK_EXERCISES: Exercise[] = [
   {
     id: 'e4',
     name: 'Lateral Raise',
+    exercise_type: 'strength',
     muscle_group: 'shoulders',
     description: 'Hold dumbbells by sides. Raise arms out to the sides until parallel with the floor with a slight forward angle (scaption plane).',
     notes: 'Lead with elbows, avoid using momentum.',
@@ -44,6 +48,7 @@ export const MOCK_EXERCISES: Exercise[] = [
   {
     id: 'e5',
     name: 'Barbell Back Squat',
+    exercise_type: 'strength',
     muscle_group: 'legs',
     description: 'Position barbell across upper traps or rear delts. Descend by bending knees and hips simultaneously until thighs are at or below parallel.',
     notes: 'Maintain neutral spine, drive through whole foot.',
@@ -54,6 +59,7 @@ export const MOCK_EXERCISES: Exercise[] = [
   {
     id: 'e6',
     name: 'Romanian Deadlift (RDL)',
+    exercise_type: 'strength',
     muscle_group: 'legs',
     description: 'Hinge at the hips with knees slightly bent. Lower the bar along shins while pushing hips back until hamstrings are fully loaded, then extend hips.',
     notes: 'Keep bar close to body at all times; back flat.',
@@ -64,6 +70,7 @@ export const MOCK_EXERCISES: Exercise[] = [
   {
     id: 'e7',
     name: 'Barbell Bent-Over Row',
+    exercise_type: 'strength',
     muscle_group: 'back',
     description: 'Hinge forward at 45 degrees. Pull the barbell toward your lower ribcage, squeezing your shoulder blades together.',
     notes: 'Do not jerk upper body upwards to heave weight.',
@@ -74,6 +81,7 @@ export const MOCK_EXERCISES: Exercise[] = [
   {
     id: 'e8',
     name: 'Pull-Ups',
+    exercise_type: 'strength',
     muscle_group: 'back',
     description: 'Grip pull-up bar with overhand grip wider than shoulders. Pull chest up to bar until chin clears bar.',
     notes: 'Full dead hang at the bottom, engage lats first.',
@@ -84,6 +92,7 @@ export const MOCK_EXERCISES: Exercise[] = [
   {
     id: 'e9',
     name: 'Tricep Cable Pushdown',
+    exercise_type: 'strength',
     muscle_group: 'arms',
     description: 'Grip cable attachment at chest height with elbows pinned to ribs. Extend arms downward.',
     notes: 'Keep elbows still; avoid flaring.',
@@ -94,6 +103,7 @@ export const MOCK_EXERCISES: Exercise[] = [
   {
     id: 'e10',
     name: 'Barbell Bicep Curl',
+    exercise_type: 'strength',
     muscle_group: 'arms',
     description: 'Stand tall with barbell shoulder width apart. Curl bar up while keeping elbows tucked.',
     notes: 'Do not swing hips.',
@@ -133,7 +143,8 @@ export const MOCK_CURRENT_PLAN: WeeklyPlanWithExercises = {
       created_by: 'coach@example.com',
       updated_by: 'user-1',
       exercise_name: 'Barbell Bench Press',
-      muscle_group: 'chest',
+      exercise_type: 'strength',
+    muscle_group: 'chest',
       youtube_url: 'https://www.youtube.com/watch?v=rT7DgCr-3pg',
     },
     {
@@ -153,7 +164,8 @@ export const MOCK_CURRENT_PLAN: WeeklyPlanWithExercises = {
       created_by: 'coach@example.com',
       updated_by: 'user-1',
       exercise_name: 'Overhead Press (OHP)',
-      muscle_group: 'shoulders',
+      exercise_type: 'strength',
+    muscle_group: 'shoulders',
       youtube_url: 'https://www.youtube.com/watch?v=2yjwXTZQDDI',
     },
     {
@@ -172,7 +184,8 @@ export const MOCK_CURRENT_PLAN: WeeklyPlanWithExercises = {
       status: 'active',
       created_by: 'coach@example.com',
       exercise_name: 'Lateral Raise',
-      muscle_group: 'shoulders',
+      exercise_type: 'strength',
+    muscle_group: 'shoulders',
       youtube_url: 'https://www.youtube.com/watch?v=3VcKaXpzqRo',
     },
     {
@@ -191,7 +204,8 @@ export const MOCK_CURRENT_PLAN: WeeklyPlanWithExercises = {
       status: 'active',
       created_by: 'coach@example.com',
       exercise_name: 'Tricep Cable Pushdown',
-      muscle_group: 'arms',
+      exercise_type: 'strength',
+    muscle_group: 'arms',
       youtube_url: 'https://www.youtube.com/watch?v=2-LAMcpzODU',
     },
 
@@ -212,7 +226,8 @@ export const MOCK_CURRENT_PLAN: WeeklyPlanWithExercises = {
       status: 'active',
       created_by: 'coach@example.com',
       exercise_name: 'Pull-Ups',
-      muscle_group: 'back',
+      exercise_type: 'strength',
+    muscle_group: 'back',
       youtube_url: 'https://www.youtube.com/watch?v=eGo4IYlbE5g',
     },
     {
@@ -231,7 +246,8 @@ export const MOCK_CURRENT_PLAN: WeeklyPlanWithExercises = {
       status: 'active',
       created_by: 'coach@example.com',
       exercise_name: 'Barbell Bent-Over Row',
-      muscle_group: 'back',
+      exercise_type: 'strength',
+    muscle_group: 'back',
       youtube_url: 'https://www.youtube.com/watch?v=FWJR5Ve8gkQ',
     },
     {
@@ -250,7 +266,8 @@ export const MOCK_CURRENT_PLAN: WeeklyPlanWithExercises = {
       status: 'active',
       created_by: 'coach@example.com',
       exercise_name: 'Barbell Bicep Curl',
-      muscle_group: 'arms',
+      exercise_type: 'strength',
+    muscle_group: 'arms',
       youtube_url: 'https://www.youtube.com/watch?v=ykJmrZ5v0Oo',
     },
 
@@ -271,7 +288,8 @@ export const MOCK_CURRENT_PLAN: WeeklyPlanWithExercises = {
       status: 'active',
       created_by: 'coach@example.com',
       exercise_name: 'Barbell Back Squat',
-      muscle_group: 'legs',
+      exercise_type: 'strength',
+    muscle_group: 'legs',
       youtube_url: 'https://www.youtube.com/watch?v=bEv6CCg2BC8',
     },
     {
@@ -290,7 +308,8 @@ export const MOCK_CURRENT_PLAN: WeeklyPlanWithExercises = {
       status: 'active',
       created_by: 'coach@example.com',
       exercise_name: 'Romanian Deadlift (RDL)',
-      muscle_group: 'legs',
+      exercise_type: 'strength',
+    muscle_group: 'legs',
       youtube_url: 'https://www.youtube.com/watch?v=JCXUYuzwNrM',
     },
   ],

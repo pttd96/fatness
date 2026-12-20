@@ -1,3 +1,5 @@
+export type ExerciseType = 'strength' | 'cardio'
+
 export type MuscleGroup = 'chest' | 'back' | 'shoulders' | 'legs' | 'arms' | 'core' | 'full_body'
 
 export type SplitType = 'bro_split' | 'upper_lower' | 'push_pull_legs' | 'full_body' | 'custom'
@@ -27,7 +29,8 @@ export interface UserProfile {
 export interface Exercise {
   id: string
   name: string
-  muscle_group: MuscleGroup
+  exercise_type: ExerciseType
+  muscle_group: MuscleGroup | null
   description: string | null
   notes: string | null
   youtube_url: string | null
@@ -45,6 +48,9 @@ export interface PlannedExerciseWithDetails {
   target_sets: number | null
   target_reps: string | null
   target_weight_kg: number | null
+  target_duration_minutes?: number | null
+  target_distance_km?: number | null
+  target_intensity?: string | null
   coaching_notes: string | null
   actual_log: string | null
   logged_at: string | null
@@ -54,7 +60,8 @@ export interface PlannedExerciseWithDetails {
   superset_group?: string | null
   rest_seconds?: number | null
   exercise_name: string
-  muscle_group: string
+  exercise_type?: ExerciseType
+  muscle_group: string | null
   youtube_url: string | null
 }
 
@@ -101,6 +108,9 @@ export interface CreatePlannedExerciseInput {
   target_sets?: number | null
   target_reps?: string | null
   target_weight_kg?: number | null
+  target_duration_minutes?: number | null
+  target_distance_km?: number | null
+  target_intensity?: string | null
   coaching_notes?: string | null
   actual_log?: string | null
   superset_group?: string | null
@@ -129,6 +139,9 @@ export interface UpdatePlannedExerciseTargets {
   target_sets?: number | null
   target_reps?: string | null
   target_weight_kg?: number | null
+  target_duration_minutes?: number | null
+  target_distance_km?: number | null
+  target_intensity?: string | null
   coaching_notes?: string | null
   superset_group?: string | null
   rest_seconds?: number | null
@@ -141,6 +154,9 @@ export interface AddExerciseToDayRequest {
   target_sets?: number | null
   target_reps?: string | null
   target_weight_kg?: number | null
+  target_duration_minutes?: number | null
+  target_distance_km?: number | null
+  target_intensity?: string | null
   coaching_notes?: string | null
   superset_group?: string | null
   rest_seconds?: number | null

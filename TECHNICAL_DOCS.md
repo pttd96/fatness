@@ -215,7 +215,8 @@ erDiagram
     exercises {
         uuid id PK
         varchar name UK
-        varchar muscle_group "chest, back, shoulders, legs, arms, core, full_body"
+        varchar exercise_type "strength (default), cardio"
+        varchar muscle_group "chest, back, shoulders, legs, arms, core, full_body (nullable for cardio)"
         text description
         text notes
         varchar youtube_url
@@ -246,6 +247,9 @@ erDiagram
         int target_sets
         varchar target_reps "e.g. 8-10"
         real target_weight_kg
+        int target_duration_minutes "cardio duration in minutes"
+        real target_distance_km "optional cardio distance in km"
+        text target_intensity "optional cardio pace/incline/HR zone"
         text coaching_notes
         text actual_log "e.g. Set 1: 10x80kg"
         timestamptz logged_at

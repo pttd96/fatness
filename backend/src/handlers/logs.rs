@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -93,6 +95,97 @@ pub fn is_valid_set_log(raw: &str) -> bool {
     }
 
     true
+}
+
+/// Validates compact cardio-log strings such as:
+/// - "30 min"
+/// - "5 km"
+/// - "30 min · 5 km"
+/// - "30 min | Zone 2"
+/// - "30 min · 5 km | Incline 12, 5 km/h"
+/// - "Zone 2" (intensity/notes only when duration & distance are omitted)
+pub fn is_valid_cardio_log(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    let (metrics_part, intensity_part) = match trimmed.split_once('|') {
+        Some((left, right)) => (left.trim(), Some(right.trim())),
+        None => (trimmed, None),
+    };
+
+    if let Some(intensity) = intensity_part {
+        if intensity.is_empty() {
+            return false;
+        }
+    }
+
+    // If no '|' was present and metrics_part doesn't look like min/km segments, allow plain intensity/notes
+    let segments: Vec<&str> = metrics_part
+        .split('·')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    if segments.is_empty() {
+        return intensity_part.is_some();
+    }
+
+    let mut saw_min = false;
+    let mut saw_km = false;
+    let mut all_valid_metrics = true;
+
+    for seg in &segments {
+        let lower = seg.to_lowercase();
+        if let Some(num_str) = lower.strip_suffix(" min") {
+            let token = num_str.trim();
+            if saw_min || !is_non_negative_decimal_token(token) {
+                all_valid_metrics = false;
+                break;
+            }
+            match token.parse::<f64>() {
+                Ok(v) if v.is_finite() && v > 0.0 => saw_min = true,
+                _ => {
+                    all_valid_metrics = false;
+                    break;
+                }
+            }
+        } else if let Some(num_str) = lower.strip_suffix(" km") {
+            let token = num_str.trim();
+            if saw_km || !is_non_negative_decimal_token(token) {
+                all_valid_metrics = false;
+                break;
+            }
+            match token.parse::<f64>() {
+                Ok(v) if v.is_finite() && v >= 0.0 => saw_km = true,
+                _ => {
+                    all_valid_metrics = false;
+                    break;
+                }
+            }
+        } else {
+            all_valid_metrics = false;
+            break;
+        }
+    }
+
+    if all_valid_metrics && (saw_min || saw_km) {
+        return true;
+    }
+
+    // Reject malformed numeric min/km strings (e.g. "-5 min", "0 min", "abc km")
+    let lower_metrics = metrics_part.to_lowercase();
+    if lower_metrics.ends_with(" min")
+        || lower_metrics.ends_with(" km")
+        || lower_metrics.contains(" min ")
+        || lower_metrics.contains(" km ")
+    {
+        return false;
+    }
+
+    // Allow intensity-only string when no '|' is present (e.g. "Zone 2" or "HIIT 20/40")
+    intensity_part.is_none() && !metrics_part.is_empty()
 }
 
 async fn sync_weekly_plan_completion(
@@ -217,7 +310,22 @@ pub async fn batch_log_exercises(
     .await?
     .ok_or_else(|| AppError::NotFound(format!("Plan {} not found", plan_id)))?;
 
-    // 2. Validate every item's compact set-log format before writing
+    // 1b. Look up exercise_type for all planned exercises in this plan so validation branches cleanly
+    let exercise_types: HashMap<Uuid, String> = sqlx::query_as::<_, (Uuid, String)>(
+        r#"
+        SELECT pe.id, e.exercise_type
+        FROM public.planned_exercises pe
+        JOIN public.exercises e ON e.id = pe.exercise_id
+        WHERE pe.weekly_plan_id = $1
+        "#,
+    )
+    .bind(plan.id)
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .collect();
+
+    // 2. Validate every item's log format based on exercise_type before writing
     let mut normalized_items: Vec<(Uuid, &'static str, Option<String>)> =
         Vec::with_capacity(payload.items.len());
 
@@ -236,7 +344,19 @@ pub async fn batch_log_exercises(
 
         if new_status == "completed" {
             if let Some(ref log_str) = cleaned_log {
-                if !is_valid_set_log(log_str) {
+                let is_cardio = exercise_types
+                    .get(&item.planned_exercise_id)
+                    .map(|t| t == "cardio")
+                    .unwrap_or(false);
+
+                if is_cardio {
+                    if !is_valid_cardio_log(log_str) {
+                        return Err(AppError::BadRequest(format!(
+                            "Invalid cardio log format '{}'. Expected e.g. '30 min', '30 min · 5 km', or '30 min · 5 km | Zone 2'",
+                            log_str
+                        )));
+                    }
+                } else if !is_valid_set_log(log_str) {
                     return Err(AppError::BadRequest(format!(
                         "Invalid set log format '{}'. Expected '<sets>x<reps>x<weights>' (e.g. '3x10x50' or '3x10-8-6x50-40-35')",
                         log_str
@@ -299,10 +419,11 @@ pub async fn batch_log_exercises(
         r#"
         SELECT pe.id, pe.weekly_plan_id, pe.exercise_id, pe.day_label, pe.day_index,
                pe.exercise_order, pe.target_sets, pe.target_reps, pe.target_weight_kg,
+               pe.target_duration_minutes, pe.target_distance_km, pe.target_intensity,
                pe.coaching_notes, pe.actual_log, pe.logged_at,
                pe.status, pe.created_by, pe.updated_by,
                pe.superset_group, pe.rest_seconds,
-               e.name AS exercise_name, e.muscle_group, e.youtube_url
+               e.name AS exercise_name, e.exercise_type, e.muscle_group, e.youtube_url
         FROM public.planned_exercises pe
         JOIN public.exercises e ON e.id = pe.exercise_id
         WHERE pe.weekly_plan_id = $1
@@ -353,6 +474,7 @@ pub async fn log_exercise(
           AND wp.user_id = $3
         RETURNING pe.id, pe.weekly_plan_id, pe.exercise_id, pe.day_label, pe.day_index,
                   pe.exercise_order, pe.target_sets, pe.target_reps, pe.target_weight_kg,
+                  pe.target_duration_minutes, pe.target_distance_km, pe.target_intensity,
                   pe.coaching_notes, pe.actual_log, pe.logged_at,
                   pe.status, pe.created_by, pe.updated_by,
                   pe.superset_group, pe.rest_seconds
@@ -413,7 +535,7 @@ pub async fn delete_planned_exercise(
 
 #[cfg(test)]
 mod tests {
-    use super::is_valid_set_log;
+    use super::{is_valid_cardio_log, is_valid_set_log};
 
     #[test]
     fn accepts_valid_compact_set_logs() {
@@ -440,5 +562,28 @@ mod tests {
         assert!(!is_valid_set_log("3x10x50."));
         assert!(!is_valid_set_log("3x10x.5"));
         assert!(!is_valid_set_log("4x8 @ 82.5kg, felt easy"));
+    }
+
+    #[test]
+    fn accepts_valid_cardio_logs() {
+        assert!(is_valid_cardio_log("30 min"));
+        assert!(is_valid_cardio_log("5 km"));
+        assert!(is_valid_cardio_log("5.25 km"));
+        assert!(is_valid_cardio_log("0 km"));
+        assert!(is_valid_cardio_log("30 min · 5 km"));
+        assert!(is_valid_cardio_log("30 min | Zone 2"));
+        assert!(is_valid_cardio_log("30 min · 5.2 km | Incline 12, 5 km/h"));
+        assert!(is_valid_cardio_log("Zone 2"));
+    }
+
+    #[test]
+    fn rejects_invalid_cardio_logs() {
+        assert!(!is_valid_cardio_log(""));
+        assert!(!is_valid_cardio_log("   "));
+        assert!(!is_valid_cardio_log("0 min"));
+        assert!(!is_valid_cardio_log("-10 min"));
+        assert!(!is_valid_cardio_log("30 min | "));
+        assert!(!is_valid_cardio_log("abc km"));
+        assert!(!is_valid_cardio_log("30 min · 20 min"));
     }
 }

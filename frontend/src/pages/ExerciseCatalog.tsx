@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
+  Activity,
   BookOpen,
   Edit2,
   ExternalLink,
@@ -17,23 +18,37 @@ import { api } from '../lib/api'
 import { MOCK_EXERCISES } from '../lib/mockData'
 import { extractYouTubeVideoId } from '../lib/youtube'
 import { ExerciseThumbnail } from '../components/ExerciseThumbnail'
-import type { Exercise, MuscleGroup } from '../types'
+import type { Exercise, ExerciseType, MuscleGroup } from '../types'
 import { useAuth } from '../hooks/useAuth'
 
-const MUSCLE_GROUPS: { label: string; value: MuscleGroup | 'all' }[] = [
-  { label: 'All Muscles', value: 'all' },
+type CatalogFilter = MuscleGroup | 'all' | 'cardio'
+
+const FILTER_OPTIONS: { label: string; value: CatalogFilter }[] = [
+  { label: 'All', value: 'all' },
   { label: 'Chest', value: 'chest' },
   { label: 'Back', value: 'back' },
   { label: 'Shoulders', value: 'shoulders' },
   { label: 'Legs', value: 'legs' },
   { label: 'Arms', value: 'arms' },
   { label: 'Core', value: 'core' },
+  { label: 'Full Body', value: 'full_body' },
+  { label: 'Cardio', value: 'cardio' },
+]
+
+const MUSCLE_GROUP_OPTIONS: { label: string; value: MuscleGroup }[] = [
+  { label: 'Chest', value: 'chest' },
+  { label: 'Back', value: 'back' },
+  { label: 'Shoulders', value: 'shoulders' },
+  { label: 'Legs', value: 'legs' },
+  { label: 'Arms', value: 'arms' },
+  { label: 'Core', value: 'core' },
+  { label: 'Full Body', value: 'full_body' },
 ]
 
 export function ExerciseCatalog() {
   const { isCoach } = useAuth()
   const [exercises, setExercises] = useState<Exercise[]>(MOCK_EXERCISES)
-  const [selectedMuscle, setSelectedMuscle] = useState<MuscleGroup | 'all'>('all')
+  const [selectedFilter, setSelectedFilter] = useState<CatalogFilter>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [loading, setLoading] = useState(true)
 
@@ -41,7 +56,8 @@ export function ExerciseCatalog() {
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [editingExercise, setEditingExercise] = useState<Exercise | null>(null)
   const [formName, setFormName] = useState('')
-  const [formMuscle, setFormMuscle] = useState<MuscleGroup>('chest')
+  const [formExerciseType, setFormExerciseType] = useState<ExerciseType>('strength')
+  const [formMuscle, setFormMuscle] = useState<MuscleGroup | ''>('chest')
   const [formDescription, setFormDescription] = useState('')
   const [formNotes, setFormNotes] = useState('')
   const [formYoutube, setFormYoutube] = useState('')
@@ -72,7 +88,13 @@ export function ExerciseCatalog() {
     if (!isCoach) return
     setEditingExercise(null)
     setFormName('')
-    setFormMuscle(selectedMuscle !== 'all' ? selectedMuscle : 'chest')
+    if (selectedFilter === 'cardio') {
+      setFormExerciseType('cardio')
+      setFormMuscle('')
+    } else {
+      setFormExerciseType('strength')
+      setFormMuscle(selectedFilter !== 'all' ? selectedFilter : 'chest')
+    }
     setFormDescription('')
     setFormNotes('')
     setFormYoutube('')
@@ -83,23 +105,38 @@ export function ExerciseCatalog() {
     if (!isCoach) return
     setEditingExercise(ex)
     setFormName(ex.name)
-    setFormMuscle(ex.muscle_group as MuscleGroup)
+    setFormExerciseType(ex.exercise_type || 'strength')
+    setFormMuscle((ex.muscle_group as MuscleGroup) || '')
     setFormDescription(ex.description || '')
     setFormNotes(ex.notes || '')
     setFormYoutube(ex.youtube_url || '')
     setIsModalOpen(true)
   }
 
+  const handleExerciseTypeChange = (nextType: ExerciseType) => {
+    setFormExerciseType(nextType)
+    if (nextType === 'strength' && !formMuscle) {
+      setFormMuscle('chest')
+    }
+  }
+
   const handleSaveExercise = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!formName.trim() || !isCoach) return
+    if (formExerciseType === 'strength' && !formMuscle) {
+      alert('Please select a primary muscle group for strength exercises.')
+      return
+    }
+
+    const musclePayload = formMuscle ? formMuscle : null
 
     setIsSubmitting(true)
     try {
       if (editingExercise) {
         const updated = await api.exercises.update(editingExercise.id, {
           name: formName.trim(),
-          muscle_group: formMuscle,
+          exercise_type: formExerciseType,
+          muscle_group: musclePayload,
           description: formDescription.trim() || null,
           notes: formNotes.trim() || null,
           youtube_url: formYoutube.trim() || null,
@@ -110,7 +147,8 @@ export function ExerciseCatalog() {
       } else {
         const created = await api.exercises.create({
           name: formName.trim(),
-          muscle_group: formMuscle,
+          exercise_type: formExerciseType,
+          muscle_group: musclePayload,
           description: formDescription.trim() || null,
           notes: formNotes.trim() || null,
           youtube_url: formYoutube.trim() || null,
@@ -144,12 +182,19 @@ export function ExerciseCatalog() {
   }
 
   const filtered = exercises.filter((ex) => {
-    const matchesMuscle = selectedMuscle === 'all' || ex.muscle_group === selectedMuscle
+    const matchesFilter =
+      selectedFilter === 'all'
+        ? true
+        : selectedFilter === 'cardio'
+        ? ex.exercise_type === 'cardio'
+        : ex.muscle_group === selectedFilter
+    const q = searchQuery.toLowerCase()
     const matchesSearch =
-      ex.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      ex.description?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      ex.muscle_group.toLowerCase().includes(searchQuery.toLowerCase())
-    return matchesMuscle && matchesSearch
+      ex.name.toLowerCase().includes(q) ||
+      ex.description?.toLowerCase().includes(q) ||
+      (ex.exercise_type || '').toLowerCase().includes(q) ||
+      (ex.muscle_group || '').toLowerCase().includes(q)
+    return matchesFilter && matchesSearch
   })
 
   return (
@@ -201,20 +246,23 @@ export function ExerciseCatalog() {
           )}
         </div>
 
-        {/* Muscle group filter pills */}
+        {/* Filter pills */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-2 md:pb-0 scrollbar-none">
           <Filter className="w-3.5 h-3.5 text-slate-400 mr-1 flex-shrink-0" />
-          {MUSCLE_GROUPS.map((mg) => (
+          {FILTER_OPTIONS.map((opt) => (
             <button
-              key={mg.value}
-              onClick={() => setSelectedMuscle(mg.value)}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all shadow-xs ${
-                selectedMuscle === mg.value
-                  ? 'bg-emerald-600 text-white border border-emerald-600'
+              key={opt.value}
+              onClick={() => setSelectedFilter(opt.value)}
+              className={`inline-flex items-center gap-1 px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all shadow-xs ${
+                selectedFilter === opt.value
+                  ? opt.value === 'cardio'
+                    ? 'bg-orange-500 text-white border border-orange-500'
+                    : 'bg-emerald-600 text-white border border-emerald-600'
                   : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-700'
               }`}
             >
-              {mg.label}
+              {opt.value === 'cardio' && <Activity className="w-3.5 h-3.5" />}
+              {opt.label}
             </button>
           ))}
         </div>
@@ -253,6 +301,7 @@ export function ExerciseCatalog() {
                 >
                   <ExerciseThumbnail
                     name={ex.name}
+                    exerciseType={ex.exercise_type}
                     muscleGroup={ex.muscle_group}
                     youtubeUrl={ex.youtube_url}
                     variant="card"
@@ -261,6 +310,7 @@ export function ExerciseCatalog() {
               ) : (
                 <ExerciseThumbnail
                   name={ex.name}
+                  exerciseType={ex.exercise_type}
                   muscleGroup={ex.muscle_group}
                   youtubeUrl={null}
                   variant="card"
@@ -272,9 +322,19 @@ export function ExerciseCatalog() {
                 <div>
                   {/* Top Badge & Action Icons */}
                   <div className="flex items-start justify-between gap-2 mb-3">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800">
-                      {ex.muscle_group}
-                    </span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {ex.exercise_type === 'cardio' && (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-orange-800 dark:text-orange-300 bg-orange-50 dark:bg-orange-950/60 px-2.5 py-0.5 rounded-md border border-orange-200 dark:border-orange-800">
+                          <Activity className="w-3 h-3" />
+                          Cardio
+                        </span>
+                      )}
+                      {ex.muscle_group && (
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800">
+                          {ex.muscle_group.replace(/_/g, ' ')}
+                        </span>
+                      )}
+                    </div>
 
                     {/* Actions: Edit & Delete (Coach Only) + Video (All) */}
                     <div className="flex items-center gap-1">
@@ -376,6 +436,39 @@ export function ExerciseCatalog() {
 
             {/* Modal Form */}
             <form onSubmit={handleSaveExercise} className="p-6 space-y-4 overflow-y-auto">
+              {/* Exercise Type Segmented Toggle */}
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
+                  Exercise Type *
+                </label>
+                <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                  <button
+                    type="button"
+                    onClick={() => handleExerciseTypeChange('strength')}
+                    className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-all ${
+                      formExerciseType === 'strength'
+                        ? 'bg-white dark:bg-slate-900 text-emerald-700 dark:text-emerald-400 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <Dumbbell className="w-3.5 h-3.5" />
+                    Strength
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExerciseTypeChange('cardio')}
+                    className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg text-xs font-bold transition-all ${
+                      formExerciseType === 'cardio'
+                        ? 'bg-white dark:bg-slate-900 text-orange-600 dark:text-orange-400 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    <Activity className="w-3.5 h-3.5" />
+                    Cardio
+                  </button>
+                </div>
+              </div>
+
               {/* Exercise Name */}
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
@@ -384,7 +477,11 @@ export function ExerciseCatalog() {
                 <input
                   type="text"
                   required
-                  placeholder="e.g. Incline Dumbbell Press"
+                  placeholder={
+                    formExerciseType === 'cardio'
+                      ? 'e.g. Incline Treadmill Walk, Rowing Machine'
+                      : 'e.g. Incline Dumbbell Press'
+                  }
                   value={formName}
                   onChange={(e) => setFormName(e.target.value)}
                   className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-700 focus:border-emerald-500 outline-none transition-all"
@@ -394,14 +491,20 @@ export function ExerciseCatalog() {
               {/* Muscle Group Select */}
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
-                  Primary Muscle Group *
+                  {formExerciseType === 'cardio'
+                    ? 'Muscle Focus (Optional)'
+                    : 'Primary Muscle Group *'}
                 </label>
                 <select
                   value={formMuscle}
-                  onChange={(e) => setFormMuscle(e.target.value as MuscleGroup)}
-                  className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-700 focus:border-emerald-500 outline-none transition-all capitalize"
+                  required={formExerciseType === 'strength'}
+                  onChange={(e) => setFormMuscle(e.target.value as MuscleGroup | '')}
+                  className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-700 focus:border-emerald-500 outline-none transition-all"
                 >
-                  {MUSCLE_GROUPS.filter((m) => m.value !== 'all').map((m) => (
+                  {formExerciseType === 'cardio' && (
+                    <option value="">None / General Cardio</option>
+                  )}
+                  {MUSCLE_GROUP_OPTIONS.map((m) => (
                     <option key={m.value} value={m.value}>
                       {m.label}
                     </option>
@@ -456,7 +559,8 @@ export function ExerciseCatalog() {
                         <div className="max-w-[260px] mx-auto sm:mx-0">
                           <ExerciseThumbnail
                             name={formName || 'Exercise preview'}
-                            muscleGroup={formMuscle}
+                            exerciseType={formExerciseType}
+                            muscleGroup={formMuscle || null}
                             youtubeUrl={formYoutube}
                             variant="card"
                             showPlayOverlay={false}

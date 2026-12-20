@@ -6,6 +6,7 @@ import type {
   CreatePlanRequest,
   Exercise,
   ExerciseOrderItem,
+  ExerciseType,
   MuscleGroup,
   NotificationListResponse,
   PlannedExerciseWithDetails,
@@ -90,14 +91,35 @@ export const api = {
   },
 
   exercises: {
-    list: (muscleGroup?: MuscleGroup | string) => {
-      const query = muscleGroup && muscleGroup !== 'all' ? `?muscle_group=${encodeURIComponent(muscleGroup)}` : ''
-      return apiFetch<Exercise[]>(`/exercises${query}`)
+    list: (
+      filter?:
+        | MuscleGroup
+        | string
+        | { muscleGroup?: MuscleGroup | string; exerciseType?: ExerciseType | string }
+    ) => {
+      const params = new URLSearchParams()
+      if (typeof filter === 'string') {
+        if (filter === 'cardio') {
+          params.set('exercise_type', 'cardio')
+        } else if (filter && filter !== 'all') {
+          params.set('muscle_group', filter)
+        }
+      } else if (filter) {
+        if (filter.muscleGroup && filter.muscleGroup !== 'all') {
+          params.set('muscle_group', filter.muscleGroup)
+        }
+        if (filter.exerciseType && filter.exerciseType !== 'all') {
+          params.set('exercise_type', filter.exerciseType)
+        }
+      }
+      const qs = params.toString()
+      return apiFetch<Exercise[]>(`/exercises${qs ? `?${qs}` : ''}`)
     },
     get: (id: string) => apiFetch<Exercise>(`/exercises/${id}`),
     create: (data: {
       name: string
-      muscle_group: string
+      exercise_type?: ExerciseType
+      muscle_group?: string | null
       description?: string | null
       notes?: string | null
       youtube_url?: string | null
@@ -110,7 +132,8 @@ export const api = {
       id: string,
       data: {
         name?: string
-        muscle_group?: string
+        exercise_type?: ExerciseType
+        muscle_group?: string | null
         description?: string | null
         notes?: string | null
         youtube_url?: string | null

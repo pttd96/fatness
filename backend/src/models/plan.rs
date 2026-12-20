@@ -62,6 +62,12 @@ pub struct CreatePlannedExerciseInput {
     #[serde(default)]
     pub target_weight_kg: Option<f32>,
     #[serde(default)]
+    pub target_duration_minutes: Option<i32>,
+    #[serde(default)]
+    pub target_distance_km: Option<f32>,
+    #[serde(default)]
+    pub target_intensity: Option<String>,
+    #[serde(default)]
     pub coaching_notes: Option<String>,
     #[serde(default)]
     pub actual_log: Option<String>,

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
+  Activity,
   Calendar,
   CheckCircle2,
   ChevronDown,
@@ -37,6 +38,12 @@ import {
   unlinkExercise,
   updateExerciseRestSeconds,
 } from '../lib/supersets'
+import {
+  formatCardioTargetSummary,
+  isCardioExercise,
+  parseNonNegativeDecimalInput,
+  parsePositiveIntInput,
+} from '../lib/cardioLogParser'
 import { useAuth } from '../hooks/useAuth'
 import { MOCK_EXERCISES } from '../lib/mockData'
 import type {
@@ -47,7 +54,9 @@ import type {
   WeeklyPlanWithExercises,
 } from '../types'
 
-const MUSCLE_FILTER_OPTIONS: { label: string; value: MuscleGroup | 'all' }[] = [
+type ModalCategoryFilter = MuscleGroup | 'all' | 'cardio'
+
+const MUSCLE_FILTER_OPTIONS: { label: string; value: ModalCategoryFilter }[] = [
   { label: 'All', value: 'all' },
   { label: 'Chest', value: 'chest' },
   { label: 'Back', value: 'back' },
@@ -55,6 +64,7 @@ const MUSCLE_FILTER_OPTIONS: { label: string; value: MuscleGroup | 'all' }[] = [
   { label: 'Legs', value: 'legs' },
   { label: 'Arms', value: 'arms' },
   { label: 'Core', value: 'core' },
+  { label: 'Cardio', value: 'cardio' },
 ]
 
 export function Dashboard() {
@@ -80,9 +90,12 @@ export function Dashboard() {
   const [modalSets, setModalSets] = useState(3)
   const [modalReps, setModalReps] = useState('8-10')
   const [modalWeight, setModalWeight] = useState(50)
+  const [modalDurationMinutes, setModalDurationMinutes] = useState('20')
+  const [modalDistanceKm, setModalDistanceKm] = useState('')
+  const [modalIntensity, setModalIntensity] = useState('')
   const [modalRestSeconds, setModalRestSeconds] = useState('')
   const [modalNotes, setModalNotes] = useState('')
-  const [modalMuscle, setModalMuscle] = useState<MuscleGroup | 'all'>('all')
+  const [modalMuscle, setModalMuscle] = useState<ModalCategoryFilter>('all')
 
   useEffect(() => {
     async function loadData() {
@@ -147,6 +160,9 @@ export function Dashboard() {
               target_sets: ex.target_sets,
               target_reps: ex.target_reps,
               target_weight_kg: ex.target_weight_kg,
+              target_duration_minutes: ex.target_duration_minutes ?? null,
+              target_distance_km: ex.target_distance_km ?? null,
+              target_intensity: ex.target_intensity ?? null,
               coaching_notes: ex.coaching_notes,
               actual_log: ex.actual_log,
               superset_group: ex.superset_group ?? null,
@@ -340,6 +356,9 @@ export function Dashboard() {
     setModalSets(3)
     setModalReps('8-10')
     setModalWeight(50)
+    setModalDurationMinutes('20')
+    setModalDistanceKm('')
+    setModalIntensity('')
     setModalRestSeconds('')
     setModalNotes('')
     setModalMuscle('all')
@@ -353,6 +372,7 @@ export function Dashboard() {
 
     const chosenEx = catalog.find((c) => c.id === modalExerciseId) || catalog[0] || MOCK_EXERCISES[0]
     const dayExercisesCount = plan.exercises.filter((e) => e.day_index === targetDay.dayIndex).length
+    const isCardio = isCardioExercise(chosenEx)
 
     const newExercise: PlannedExerciseWithDetails = {
       id: `pe-${Date.now()}`,
@@ -361,9 +381,12 @@ export function Dashboard() {
       day_label: targetDay.dayLabel,
       day_index: targetDay.dayIndex,
       exercise_order: dayExercisesCount + 1,
-      target_sets: modalSets,
-      target_reps: modalReps,
-      target_weight_kg: modalWeight,
+      target_sets: isCardio ? null : modalSets,
+      target_reps: isCardio ? null : modalReps,
+      target_weight_kg: isCardio ? null : modalWeight,
+      target_duration_minutes: isCardio ? parsePositiveIntInput(modalDurationMinutes) : null,
+      target_distance_km: isCardio ? parseNonNegativeDecimalInput(modalDistanceKm) : null,
+      target_intensity: isCardio && modalIntensity.trim() ? modalIntensity.trim() : null,
       coaching_notes: modalNotes.trim() ? modalNotes.trim() : null,
       actual_log: null,
       logged_at: null,
@@ -371,6 +394,7 @@ export function Dashboard() {
       superset_group: null,
       rest_seconds: parseRestSecondsInput(modalRestSeconds),
       exercise_name: chosenEx.name,
+      exercise_type: chosenEx.exercise_type || 'strength',
       muscle_group: chosenEx.muscle_group,
       youtube_url: chosenEx.youtube_url || null,
     }
@@ -785,12 +809,21 @@ export function Dashboard() {
                                     >
                                       {ex.exercise_name}
                                     </span>
+                                    {isCardioExercise(ex) && (
+                                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800 flex-shrink-0">
+                                        <Activity className="w-2.5 h-2.5" />
+                                        Cardio
+                                      </span>
+                                    )}
                                   </div>
 
                                   <div className="flex items-center gap-1.5 flex-shrink-0">
                                     <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                                      {ex.target_sets}×{ex.target_reps}
-                                      {ex.target_weight_kg ? ` · ${ex.target_weight_kg}kg` : ''}
+                                      {isCardioExercise(ex)
+                                        ? formatCardioTargetSummary(ex)
+                                        : `${ex.target_sets}×${ex.target_reps}${
+                                            ex.target_weight_kg ? ` · ${ex.target_weight_kg}kg` : ''
+                                          }`}
                                       {!isEditing && restBadge ? ` · ${restBadge}` : ''}
                                     </span>
 
@@ -1014,8 +1047,13 @@ export function Dashboard() {
 
                                         <div className="flex items-center gap-1 flex-shrink-0">
                                           <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                                            {ex.target_sets}×{ex.target_reps}
-                                            {ex.target_weight_kg ? ` · ${ex.target_weight_kg}kg` : ''}
+                                            {isCardioExercise(ex)
+                                              ? formatCardioTargetSummary(ex)
+                                              : `${ex.target_sets}×${ex.target_reps}${
+                                                  ex.target_weight_kg
+                                                    ? ` · ${ex.target_weight_kg}kg`
+                                                    : ''
+                                                }`}
                                           </span>
 
                                           {isEditing && (
@@ -1220,74 +1258,146 @@ export function Dashboard() {
                   exercises={
                     modalMuscle === 'all'
                       ? catalog
+                      : modalMuscle === 'cardio'
+                      ? catalog.filter((c) => c.exercise_type === 'cardio')
                       : catalog.filter((c) => c.muscle_group === modalMuscle)
                   }
                   selectedExerciseId={modalExerciseId}
                   onSelect={(exercise) => setModalExerciseId(exercise.id)}
-                  placeholder="Search movement or muscle group (e.g. Bench Press)..."
+                  placeholder="Search movement or muscle group (e.g. Bench Press, Treadmill)..."
                 />
               </div>
 
-              {/* Target Sets, Reps, Weight, Rest */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
-                    Sets
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="10"
-                    value={modalSets}
-                    onChange={(e) => setModalSets(parseInt(e.target.value) || 3)}
-                    required
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-mono font-bold text-center text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
-                  />
-                </div>
+              {/* Target Parameters (Strength vs Cardio) */}
+              {(() => {
+                const chosen = catalog.find((c) => c.id === modalExerciseId)
+                const isCardio = isCardioExercise(chosen)
+                if (isCardio) {
+                  return (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-bold text-orange-600 dark:text-orange-400 uppercase mb-1">
+                          Duration (min)
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          value={modalDurationMinutes}
+                          onChange={(e) => setModalDurationMinutes(e.target.value)}
+                          placeholder="20"
+                          className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-orange-300 dark:border-orange-800 rounded-xl text-sm font-mono font-bold text-center text-slate-900 dark:text-white focus:border-orange-500 outline-none"
+                        />
+                      </div>
 
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
-                    Target Reps
-                  </label>
-                  <input
-                    type="text"
-                    value={modalReps}
-                    onChange={(e) => setModalReps(e.target.value)}
-                    placeholder="8-10"
-                    required
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-mono font-bold text-center text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
-                  />
-                </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
+                          Distance (km)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.1"
+                          value={modalDistanceKm}
+                          onChange={(e) => setModalDistanceKm(e.target.value)}
+                          placeholder="Optional"
+                          className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-mono font-bold text-center text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-500 outline-none"
+                        />
+                      </div>
 
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
-                    Weight (kg)
-                  </label>
-                  <input
-                    type="number"
-                    step="2.5"
-                    value={modalWeight}
-                    onChange={(e) => setModalWeight(parseFloat(e.target.value) || 0)}
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-mono font-bold text-center text-emerald-700 dark:text-emerald-400 focus:border-emerald-500 outline-none"
-                  />
-                </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
+                          Intensity / Pace
+                        </label>
+                        <input
+                          type="text"
+                          value={modalIntensity}
+                          onChange={(e) => setModalIntensity(e.target.value)}
+                          placeholder="Zone 2"
+                          className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-semibold text-center text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-500 outline-none"
+                        />
+                      </div>
 
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
-                    Rest (s)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="5"
-                    inputMode="numeric"
-                    value={modalRestSeconds}
-                    onChange={(e) => setModalRestSeconds(e.target.value)}
-                    placeholder="Optional"
-                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-mono font-bold text-center text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-500 outline-none"
-                  />
-                </div>
-              </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
+                          Rest (s)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="5"
+                          inputMode="numeric"
+                          value={modalRestSeconds}
+                          onChange={(e) => setModalRestSeconds(e.target.value)}
+                          placeholder="Optional"
+                          className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-mono font-bold text-center text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-500 outline-none"
+                        />
+                      </div>
+                    </div>
+                  )
+                }
+
+                return (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
+                        Sets
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="10"
+                        value={modalSets}
+                        onChange={(e) => setModalSets(parseInt(e.target.value) || 3)}
+                        required
+                        className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-mono font-bold text-center text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
+                        Target Reps
+                      </label>
+                      <input
+                        type="text"
+                        value={modalReps}
+                        onChange={(e) => setModalReps(e.target.value)}
+                        placeholder="8-10"
+                        required
+                        className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-mono font-bold text-center text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
+                        Weight (kg)
+                      </label>
+                      <input
+                        type="number"
+                        step="2.5"
+                        value={modalWeight}
+                        onChange={(e) => setModalWeight(parseFloat(e.target.value) || 0)}
+                        className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-mono font-bold text-center text-emerald-700 dark:text-emerald-400 focus:border-emerald-500 outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
+                        Rest (s)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="5"
+                        inputMode="numeric"
+                        value={modalRestSeconds}
+                        onChange={(e) => setModalRestSeconds(e.target.value)}
+                        placeholder="Optional"
+                        className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-mono font-bold text-center text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-500 outline-none"
+                      />
+                    </div>
+                  </div>
+                )
+              })()}
 
               {/* Coaching Notes */}
               <div>

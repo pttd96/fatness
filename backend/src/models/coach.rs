@@ -21,6 +21,12 @@ pub struct UpdatePlannedExerciseTargets {
     pub target_sets: Option<i32>,
     pub target_reps: Option<String>,
     pub target_weight_kg: Option<f64>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub target_duration_minutes: Option<Option<i32>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub target_distance_km: Option<Option<f32>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub target_intensity: Option<Option<String>>,
     pub coaching_notes: Option<String>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub superset_group: Option<Option<String>>,
@@ -36,6 +42,12 @@ pub struct AddExerciseToDayRequest {
     pub target_sets: Option<i32>,
     pub target_reps: Option<String>,
     pub target_weight_kg: Option<f64>,
+    #[serde(default)]
+    pub target_duration_minutes: Option<i32>,
+    #[serde(default)]
+    pub target_distance_km: Option<f32>,
+    #[serde(default)]
+    pub target_intensity: Option<String>,
     pub coaching_notes: Option<String>,
     #[serde(default)]
     pub superset_group: Option<String>,

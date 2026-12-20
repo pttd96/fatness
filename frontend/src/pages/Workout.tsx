@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import {
+  Activity,
   ArrowLeft,
   Check,
   CheckCircle2,
@@ -31,6 +32,13 @@ import {
   resolveDefaultWeight,
   type SetRowDraft,
 } from '../lib/setLogParser'
+import {
+  buildInitialCardioDraft,
+  formatCardioLog,
+  formatCardioTargetSummary,
+  isCardioExercise,
+  type CardioLogDraft,
+} from '../lib/cardioLogParser'
 import type {
   BatchLogExerciseItem,
   PlannedExerciseWithDetails,
@@ -39,18 +47,23 @@ import type {
 
 function hydrateDraftState(loadedPlan: WeeklyPlanWithExercises) {
   const rowsMap: Record<string, SetRowDraft[]> = {}
+  const cardioMap: Record<string, CardioLogDraft> = {}
   const done: Record<string, boolean> = {}
 
   loadedPlan.exercises.forEach((ex) => {
-    rowsMap[ex.id] = buildInitialSetRows(ex.actual_log, {
-      targetSets: ex.target_sets,
-      targetReps: ex.target_reps,
-      targetWeightKg: ex.target_weight_kg,
-    })
+    if (isCardioExercise(ex)) {
+      cardioMap[ex.id] = buildInitialCardioDraft(ex.actual_log)
+    } else {
+      rowsMap[ex.id] = buildInitialSetRows(ex.actual_log, {
+        targetSets: ex.target_sets,
+        targetReps: ex.target_reps,
+        targetWeightKg: ex.target_weight_kg,
+      })
+    }
     done[ex.id] = ex.status === 'completed' || Boolean(ex.logged_at)
   })
 
-  return { rowsMap, done }
+  return { rowsMap, cardioMap, done }
 }
 
 export function Workout() {
@@ -60,6 +73,7 @@ export function Workout() {
   const currentDayNum = parseInt(dayIndex || '1', 10)
   const [plan, setPlan] = useState<WeeklyPlanWithExercises | null>(null)
   const [setRowsMap, setSetRowsMap] = useState<Record<string, SetRowDraft[]>>({})
+  const [cardioDraftMap, setCardioDraftMap] = useState<Record<string, CardioLogDraft>>({})
   const [doneMap, setDoneMap] = useState<Record<string, boolean>>({})
   const [isDirty, setIsDirty] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -82,8 +96,9 @@ export function Workout() {
         setPlan(loadedPlan)
 
         if (loadedPlan) {
-          const { rowsMap, done } = hydrateDraftState(loadedPlan)
+          const { rowsMap, cardioMap, done } = hydrateDraftState(loadedPlan)
           setSetRowsMap(rowsMap)
+          setCardioDraftMap(cardioMap)
           setDoneMap(done)
           setIsDirty(false)
           setSubmitSuccess(false)
@@ -123,8 +138,9 @@ export function Workout() {
       if (!ok) return
     }
     if (plan) {
-      const { rowsMap, done } = hydrateDraftState(plan)
+      const { rowsMap, cardioMap, done } = hydrateDraftState(plan)
       setSetRowsMap(rowsMap)
+      setCardioDraftMap(cardioMap)
       setDoneMap(done)
       setIsDirty(false)
     }
@@ -140,6 +156,27 @@ export function Workout() {
         targetWeightKg: exercise.target_weight_kg,
       })
     )
+  }
+
+  const getCardioDraftForExercise = (exercise: PlannedExerciseWithDetails): CardioLogDraft => {
+    return cardioDraftMap[exercise.id] || buildInitialCardioDraft(exercise.actual_log)
+  }
+
+  const handleCardioFieldChange = (
+    exercise: PlannedExerciseWithDetails,
+    field: keyof CardioLogDraft,
+    value: string
+  ) => {
+    setCardioDraftMap((prev) => {
+      const current = prev[exercise.id] || getCardioDraftForExercise(exercise)
+      return {
+        ...prev,
+        [exercise.id]: { ...current, [field]: value },
+      }
+    })
+    setIsDirty(true)
+    setSubmitSuccess(false)
+    setSubmitError(null)
   }
 
   const handleSetFieldChange = (
@@ -214,14 +251,25 @@ export function Workout() {
     try {
       const items: BatchLogExerciseItem[] = dayExercises.map((ex) => {
         const isDone = Boolean(doneMap[ex.id])
-        const rows = getRowsForExercise(ex)
-        const actualLog = isDone
-          ? formatSetLog(rows, {
+        let actualLog: string | null = null
+
+        if (isDone) {
+          if (isCardioExercise(ex)) {
+            const draft = getCardioDraftForExercise(ex)
+            actualLog = formatCardioLog(draft, {
+              targetDurationMinutes: ex.target_duration_minutes,
+              targetDistanceKm: ex.target_distance_km,
+              targetIntensity: ex.target_intensity,
+            })
+          } else {
+            const rows = getRowsForExercise(ex)
+            actualLog = formatSetLog(rows, {
               targetSets: ex.target_sets,
               targetReps: ex.target_reps,
               targetWeightKg: ex.target_weight_kg,
             })
-          : null
+          }
+        }
 
         return {
           planned_exercise_id: ex.id,
@@ -232,8 +280,9 @@ export function Workout() {
 
       const updatedPlan = await api.logs.batchUpdate(plan.id, items)
       setPlan(updatedPlan)
-      const { rowsMap, done } = hydrateDraftState(updatedPlan)
+      const { rowsMap, cardioMap, done } = hydrateDraftState(updatedPlan)
       setSetRowsMap(rowsMap)
+      setCardioDraftMap(cardioMap)
       setDoneMap(done)
       setIsDirty(false)
       setSubmitSuccess(true)
@@ -356,16 +405,24 @@ export function Workout() {
               isInSuperset: boolean
             ) => {
               const isDone = Boolean(doneMap[exercise.id])
-              const rows = getRowsForExercise(exercise)
+              const isCardio = isCardioExercise(exercise)
+              const rows = isCardio ? [] : getRowsForExercise(exercise)
+              const cardioDraft = isCardio ? getCardioDraftForExercise(exercise) : null
               const defaultReps = resolveDefaultReps(exercise.target_reps)
               const defaultWeight = resolveDefaultWeight(exercise.target_weight_kg)
               const weightPlaceholder = normalizeNumberToken(defaultWeight)
               const repsPlaceholder = String(defaultReps)
-              const serializedPreview = formatSetLog(rows, {
-                targetSets: exercise.target_sets,
-                targetReps: exercise.target_reps,
-                targetWeightKg: exercise.target_weight_kg,
-              })
+              const serializedPreview = isCardio
+                ? formatCardioLog(cardioDraft!, {
+                    targetDurationMinutes: exercise.target_duration_minutes,
+                    targetDistanceKm: exercise.target_distance_km,
+                    targetIntensity: exercise.target_intensity,
+                  })
+                : formatSetLog(rows, {
+                    targetSets: exercise.target_sets,
+                    targetReps: exercise.target_reps,
+                    targetWeightKg: exercise.target_weight_kg,
+                  })
               const soloRestLabel = !isInSuperset ? formatRestSeconds(exercise.rest_seconds) : null
 
               return (
@@ -377,7 +434,7 @@ export function Workout() {
                       : 'bg-white dark:bg-slate-900 border-slate-200/90 dark:border-slate-800'
                   }`}
                 >
-                  {/* Row 1: Index, Name, Muscle, Inline Targets, Rest Badge, Form Link, Local Done Toggle */}
+                  {/* Row 1: Index, Name, Type/Muscle Badge, Inline Targets, Rest Badge, Form Link, Local Done Toggle */}
                   <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <span
@@ -396,21 +453,37 @@ export function Workout() {
                       <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
                         {exercise.exercise_name}
                       </h2>
-                      <span className="px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wider font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 flex-shrink-0">
-                        {exercise.muscle_group}
-                      </span>
+                      {isCardio && (
+                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wider font-bold bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800 flex-shrink-0">
+                          <Activity className="w-3 h-3" />
+                          Cardio
+                        </span>
+                      )}
+                      {exercise.muscle_group && (
+                        <span className="px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wider font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 flex-shrink-0">
+                          {exercise.muscle_group.replace(/_/g, ' ')}
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 pl-7 sm:pl-0 flex-shrink-0">
-                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/70 font-mono text-xs tabular-nums">
-                        <span className="font-bold text-slate-800 dark:text-slate-100">
-                          {exercise.target_sets || '—'}×{exercise.target_reps || '—'}
-                        </span>
-                        <span className="text-slate-300 dark:text-slate-600">·</span>
-                        <span className="font-bold text-emerald-700 dark:text-emerald-400">
-                          {exercise.target_weight_kg ? `${exercise.target_weight_kg} kg` : 'BW'}
-                        </span>
-                      </div>
+                      {isCardio ? (
+                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-orange-50/70 dark:bg-orange-950/40 border border-orange-200/80 dark:border-orange-800/70 font-mono text-xs tabular-nums">
+                          <span className="font-bold text-orange-800 dark:text-orange-300">
+                            {formatCardioTargetSummary(exercise)}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/70 font-mono text-xs tabular-nums">
+                          <span className="font-bold text-slate-800 dark:text-slate-100">
+                            {exercise.target_sets || '—'}×{exercise.target_reps || '—'}
+                          </span>
+                          <span className="text-slate-300 dark:text-slate-600">·</span>
+                          <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                            {exercise.target_weight_kg ? `${exercise.target_weight_kg} kg` : 'BW'}
+                          </span>
+                        </div>
+                      )}
 
                       {soloRestLabel && (
                         <span
@@ -434,6 +507,7 @@ export function Workout() {
                           >
                             <ExerciseThumbnail
                               name={exercise.exercise_name}
+                              exerciseType={exercise.exercise_type}
                               muscleGroup={exercise.muscle_group}
                               youtubeUrl={exercise.youtube_url}
                               variant="compact"
@@ -487,95 +561,183 @@ export function Workout() {
                     </p>
                   )}
 
-                  {/* Per-Set Weight & Reps Table (Always Visible, Compact) */}
-                  <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 pl-0 sm:pl-7 space-y-1.5">
-                    {rows.map((row, rowIdx) => (
-                      <div key={rowIdx} className="flex items-center gap-2 text-xs">
-                        <span className="w-11 font-mono text-[11px] font-semibold text-slate-400 dark:text-slate-500 tabular-nums flex-shrink-0">
-                          Set {rowIdx + 1}
-                        </span>
-
+                  {/* Logging Area: Cardio Inputs vs Strength Per-Set Table */}
+                  {isCardio && cardioDraft ? (
+                    <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 pl-0 sm:pl-7 space-y-2">
+                      <div className="flex flex-wrap items-center gap-2.5 text-xs">
                         <div className="flex items-center gap-1.5">
+                          <span className="font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            Duration
+                          </span>
                           <input
                             type="number"
                             inputMode="decimal"
                             step="any"
-                            min="0"
-                            aria-label={`${exercise.exercise_name} Set ${rowIdx + 1} weight (kg)`}
-                            value={row.weightKg}
+                            min="1"
+                            aria-label={`${exercise.exercise_name} duration (minutes)`}
+                            value={cardioDraft.durationMinutes}
                             onChange={(e) =>
-                              handleSetFieldChange(exercise, rowIdx, 'weightKg', e.target.value)
+                              handleCardioFieldChange(exercise, 'durationMinutes', e.target.value)
                             }
-                            placeholder={weightPlaceholder}
-                            className="w-20 px-2 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono text-xs text-center tabular-nums outline-none transition-all"
+                            placeholder={
+                              exercise.target_duration_minutes
+                                ? String(exercise.target_duration_minutes)
+                                : '20'
+                            }
+                            className="w-20 px-2 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono text-xs text-center tabular-nums outline-none transition-all"
                           />
                           <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
-                            kg
+                            min
                           </span>
                         </div>
-
-                        <span className="text-slate-300 dark:text-slate-600 font-bold">×</span>
 
                         <div className="flex items-center gap-1.5">
+                          <span className="font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            Distance
+                          </span>
                           <input
                             type="number"
-                            inputMode="numeric"
+                            inputMode="decimal"
+                            step="0.1"
                             min="0"
-                            aria-label={`${exercise.exercise_name} Set ${rowIdx + 1} reps`}
-                            value={row.reps}
+                            aria-label={`${exercise.exercise_name} distance (km)`}
+                            value={cardioDraft.distanceKm}
                             onChange={(e) =>
-                              handleSetFieldChange(exercise, rowIdx, 'reps', e.target.value)
+                              handleCardioFieldChange(exercise, 'distanceKm', e.target.value)
                             }
-                            placeholder={repsPlaceholder}
-                            className="w-16 px-2 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono text-xs text-center tabular-nums outline-none transition-all"
+                            placeholder={
+                              exercise.target_distance_km != null
+                                ? normalizeNumberToken(exercise.target_distance_km)
+                                : 'opt'
+                            }
+                            className="w-20 px-2 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono text-xs text-center tabular-nums outline-none transition-all"
                           />
                           <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
-                            reps
+                            km
                           </span>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveSet(exercise, rowIdx)}
-                          disabled={rows.length <= 1}
-                          title={
-                            rows.length <= 1
-                              ? 'At least 1 set is required'
-                              : `Remove Set ${rowIdx + 1}`
-                          }
-                          className={`ml-auto p-1 rounded-md transition-colors ${
-                            rows.length <= 1
-                              ? 'text-slate-200 dark:text-slate-700 cursor-not-allowed'
-                              : 'text-slate-400 hover:text-rose-600 dark:text-slate-500 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40'
-                          }`}
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
+                        <div className="flex items-center gap-1.5 flex-1 min-w-[160px]">
+                          <span className="font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex-shrink-0">
+                            Intensity
+                          </span>
+                          <input
+                            type="text"
+                            aria-label={`${exercise.exercise_name} intensity or notes`}
+                            value={cardioDraft.intensity}
+                            onChange={(e) =>
+                              handleCardioFieldChange(exercise, 'intensity', e.target.value)
+                            }
+                            placeholder={
+                              exercise.target_intensity || 'e.g. Zone 2, Incline 12, 5 km/h'
+                            }
+                            className="w-full px-2.5 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 text-xs outline-none transition-all"
+                          />
+                        </div>
                       </div>
-                    ))}
 
-                    {/* Add Set + Compact Format Preview / Hint */}
-                    <div className="flex items-center justify-between pt-1">
-                      <button
-                        type="button"
-                        onClick={() => handleAddSet(exercise)}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors"
-                      >
-                        <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                        Add Set
-                      </button>
-
-                      <div className="flex items-center gap-2 text-[11px] text-slate-400 dark:text-slate-500">
+                      <div className="flex items-center justify-end gap-2 text-[11px] text-slate-400 dark:text-slate-500">
                         <span className="hidden sm:inline">Blank = as planned</span>
-                        <span
-                          className="font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400"
-                          title="Saved log value when marked Done"
-                        >
-                          {serializedPreview}
-                        </span>
+                        {serializedPreview && (
+                          <span
+                            className="font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400"
+                            title="Saved cardio log value when marked Done"
+                          >
+                            {serializedPreview}
+                          </span>
+                        )}
                       </div>
                     </div>
-                  </div>
+                  ) : (
+                    <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 pl-0 sm:pl-7 space-y-1.5">
+                      {rows.map((row, rowIdx) => (
+                        <div key={rowIdx} className="flex items-center gap-2 text-xs">
+                          <span className="w-11 font-mono text-[11px] font-semibold text-slate-400 dark:text-slate-500 tabular-nums flex-shrink-0">
+                            Set {rowIdx + 1}
+                          </span>
+
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              inputMode="decimal"
+                              step="any"
+                              min="0"
+                              aria-label={`${exercise.exercise_name} Set ${rowIdx + 1} weight (kg)`}
+                              value={row.weightKg}
+                              onChange={(e) =>
+                                handleSetFieldChange(exercise, rowIdx, 'weightKg', e.target.value)
+                              }
+                              placeholder={weightPlaceholder}
+                              className="w-20 px-2 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono text-xs text-center tabular-nums outline-none transition-all"
+                            />
+                            <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
+                              kg
+                            </span>
+                          </div>
+
+                          <span className="text-slate-300 dark:text-slate-600 font-bold">×</span>
+
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="number"
+                              inputMode="numeric"
+                              min="0"
+                              aria-label={`${exercise.exercise_name} Set ${rowIdx + 1} reps`}
+                              value={row.reps}
+                              onChange={(e) =>
+                                handleSetFieldChange(exercise, rowIdx, 'reps', e.target.value)
+                              }
+                              placeholder={repsPlaceholder}
+                              className="w-16 px-2 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono text-xs text-center tabular-nums outline-none transition-all"
+                            />
+                            <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
+                              reps
+                            </span>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSet(exercise, rowIdx)}
+                            disabled={rows.length <= 1}
+                            title={
+                              rows.length <= 1
+                                ? 'At least 1 set is required'
+                                : `Remove Set ${rowIdx + 1}`
+                            }
+                            className={`ml-auto p-1 rounded-md transition-colors ${
+                              rows.length <= 1
+                                ? 'text-slate-200 dark:text-slate-700 cursor-not-allowed'
+                                : 'text-slate-400 hover:text-rose-600 dark:text-slate-500 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                            }`}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+
+                      {/* Add Set + Compact Format Preview / Hint */}
+                      <div className="flex items-center justify-between pt-1">
+                        <button
+                          type="button"
+                          onClick={() => handleAddSet(exercise)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors"
+                        >
+                          <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                          Add Set
+                        </button>
+
+                        <div className="flex items-center gap-2 text-[11px] text-slate-400 dark:text-slate-500">
+                          <span className="hidden sm:inline">Blank = as planned</span>
+                          <span
+                            className="font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400"
+                            title="Saved log value when marked Done"
+                          >
+                            {serializedPreview}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )
             }

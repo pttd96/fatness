@@ -37,18 +37,27 @@ import type {
   ClientLookupResponse,
   CreatePlannedExerciseInput,
   Exercise,
+  ExerciseType,
   SplitType,
 } from '../types'
+import {
+  parseNonNegativeDecimalInput,
+  parsePositiveIntInput,
+} from '../lib/cardioLogParser'
 import { useAuth } from '../hooks/useAuth'
 
 interface BuilderExercise {
   tempId: string
   exerciseId: string
   exerciseName: string
-  muscleGroup?: string
+  exerciseType?: ExerciseType
+  muscleGroup?: string | null
   targetSets: number
   targetReps: string
   targetWeightKg: number
+  targetDurationMinutes?: number | null
+  targetDistanceKm?: number | null
+  targetIntensity?: string
   coachingNotes: string
   supersetGroup?: string | null
   restSeconds?: number | null
@@ -272,7 +281,7 @@ export function PlanBuilder() {
 
   const findSmartMatch = (
     targetName: string,
-    muscleGroup: string | undefined,
+    muscleGroup: string | null | undefined,
     catalog: Exercise[]
   ): Exercise | null => {
     if (!catalog || catalog.length === 0 || !targetName) return null
@@ -377,6 +386,7 @@ export function PlanBuilder() {
               ...ex,
               exerciseId: matched.id,
               exerciseName: matched.name,
+              exerciseType: matched.exercise_type || 'strength',
               muscleGroup: matched.muscle_group,
             }
           }
@@ -385,7 +395,7 @@ export function PlanBuilder() {
           // A. Filter by exercise muscleGroup label
           let candidates = ex.muscleGroup
             ? catalog.filter(
-                (c) => c.muscle_group.toLowerCase() === ex.muscleGroup?.toLowerCase()
+                (c) => (c.muscle_group || '').toLowerCase() === ex.muscleGroup?.toLowerCase()
               )
             : []
 
@@ -393,7 +403,8 @@ export function PlanBuilder() {
           if (candidates.length === 0 && d.dayLabel) {
             const lowerDay = d.dayLabel.toLowerCase()
             candidates = catalog.filter((c) => {
-              const mg = c.muscle_group.toLowerCase()
+              const mg = (c.muscle_group || '').toLowerCase()
+              if (!mg) return false
               if (lowerDay.includes(mg)) return true
               if (lowerDay.includes('push') && ['chest', 'shoulders', 'arms'].includes(mg)) return true
               if (lowerDay.includes('pull') && ['back', 'arms'].includes(mg)) return true
@@ -421,6 +432,7 @@ export function PlanBuilder() {
               ...ex,
               exerciseId: randomExercise.id,
               exerciseName: randomExercise.name,
+              exerciseType: randomExercise.exercise_type || 'strength',
               muscleGroup: randomExercise.muscle_group,
             }
           }
@@ -490,6 +502,7 @@ export function PlanBuilder() {
 
   const handleAddExerciseToDay = (dayIndex: number) => {
     const defaultEx = exercisesList[0] || MOCK_EXERCISES[0]
+    const isCardio = defaultEx.exercise_type === 'cardio'
     setDays((prev) =>
       prev.map((d) => {
         if (d.dayIndex !== dayIndex) return d
@@ -501,9 +514,14 @@ export function PlanBuilder() {
               tempId: `${dayIndex}-${Date.now()}`,
               exerciseId: defaultEx.id,
               exerciseName: defaultEx.name,
+              exerciseType: defaultEx.exercise_type || 'strength',
+              muscleGroup: defaultEx.muscle_group,
               targetSets: 3,
               targetReps: '8-10',
               targetWeightKg: 50,
+              targetDurationMinutes: isCardio ? 20 : null,
+              targetDistanceKm: null,
+              targetIntensity: '',
               coachingNotes: '',
               supersetGroup: null,
               restSeconds: null,
@@ -607,6 +625,7 @@ export function PlanBuilder() {
     tempId: string,
     exercise: Exercise
   ) => {
+    const nextType: ExerciseType = exercise.exercise_type || 'strength'
     setDays((prev) =>
       prev.map((d) => {
         if (d.dayIndex !== dayIndex) return d
@@ -618,7 +637,10 @@ export function PlanBuilder() {
               ...ex,
               exerciseId: exercise.id,
               exerciseName: exercise.name,
+              exerciseType: nextType,
               muscleGroup: exercise.muscle_group,
+              targetDurationMinutes:
+                nextType === 'cardio' ? ex.targetDurationMinutes || 20 : ex.targetDurationMinutes,
             }
           }),
         }
@@ -634,14 +656,18 @@ export function PlanBuilder() {
       days.forEach((day) => {
         const normalized = fromSupersetAdapters(normalizeDayOrder(toSupersetAdapters(day.exercises)))
         normalized.forEach((ex, orderIdx) => {
+          const isCardio = ex.exerciseType === 'cardio'
           formattedExercises.push({
             exercise_id: ex.exerciseId,
             day_label: day.dayLabel,
             day_index: day.dayIndex,
             exercise_order: orderIdx + 1,
-            target_sets: ex.targetSets,
-            target_reps: ex.targetReps,
-            target_weight_kg: ex.targetWeightKg,
+            target_sets: isCardio ? null : ex.targetSets,
+            target_reps: isCardio ? null : ex.targetReps,
+            target_weight_kg: isCardio ? null : ex.targetWeightKg,
+            target_duration_minutes: isCardio ? (ex.targetDurationMinutes ?? null) : null,
+            target_distance_km: isCardio ? (ex.targetDistanceKm ?? null) : null,
+            target_intensity: isCardio ? (ex.targetIntensity?.trim() || null) : null,
             coaching_notes: ex.coachingNotes,
             superset_group: ex.supersetGroup ?? null,
             rest_seconds: ex.restSeconds ?? null,
@@ -671,14 +697,18 @@ export function PlanBuilder() {
       days.forEach((day) => {
         const normalized = fromSupersetAdapters(normalizeDayOrder(toSupersetAdapters(day.exercises)))
         normalized.forEach((ex, orderIdx) => {
+          const isCardio = ex.exerciseType === 'cardio'
           formattedExercises.push({
             exercise_id: ex.exerciseId,
             day_label: day.dayLabel,
             day_index: day.dayIndex,
             exercise_order: orderIdx + 1,
-            target_sets: ex.targetSets,
-            target_reps: ex.targetReps,
-            target_weight_kg: ex.targetWeightKg,
+            target_sets: isCardio ? null : ex.targetSets,
+            target_reps: isCardio ? null : ex.targetReps,
+            target_weight_kg: isCardio ? null : ex.targetWeightKg,
+            target_duration_minutes: isCardio ? (ex.targetDurationMinutes ?? null) : null,
+            target_distance_km: isCardio ? (ex.targetDistanceKm ?? null) : null,
+            target_intensity: isCardio ? (ex.targetIntensity?.trim() || null) : null,
             coaching_notes: ex.coachingNotes,
             superset_group: ex.supersetGroup ?? null,
             rest_seconds: ex.restSeconds ?? null,
@@ -1064,61 +1094,130 @@ export function PlanBuilder() {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2.5">
-                          <div className="flex items-center gap-1.5">
-                            <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
-                              Sets:
-                            </label>
-                            <input
-                              type="number"
-                              min="1"
-                              max="10"
-                              value={ex.targetSets}
-                              onChange={(e) =>
-                                handleUpdateExercise(
-                                  day.dayIndex,
-                                  ex.tempId,
-                                  'targetSets',
-                                  parseInt(e.target.value) || 3
-                                )
-                              }
-                              className="w-14 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-center text-slate-900 dark:text-white font-bold shadow-2xs"
-                            />
-                          </div>
+                          {ex.exerciseType === 'cardio' ? (
+                            <>
+                              <div className="flex items-center gap-1.5">
+                                <label className="text-[11px] font-bold text-orange-600 dark:text-orange-400 uppercase">
+                                  Min:
+                                </label>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  value={ex.targetDurationMinutes ?? ''}
+                                  onChange={(e) =>
+                                    handleUpdateExercise(
+                                      day.dayIndex,
+                                      ex.tempId,
+                                      'targetDurationMinutes',
+                                      parsePositiveIntInput(e.target.value)
+                                    )
+                                  }
+                                  placeholder="20"
+                                  className="w-16 px-2 py-1 bg-white dark:bg-slate-800 border border-orange-300 dark:border-orange-800 rounded-lg text-xs font-mono text-center text-slate-900 dark:text-white font-bold shadow-2xs"
+                                />
+                              </div>
 
-                          <div className="flex items-center gap-1.5">
-                            <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
-                              Reps:
-                            </label>
-                            <input
-                              type="text"
-                              value={ex.targetReps}
-                              onChange={(e) =>
-                                handleUpdateExercise(day.dayIndex, ex.tempId, 'targetReps', e.target.value)
-                              }
-                              placeholder="8-10"
-                              className="w-20 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-center text-slate-900 dark:text-white font-bold shadow-2xs"
-                            />
-                          </div>
+                              <div className="flex items-center gap-1.5">
+                                <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                                  Km:
+                                </label>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.1"
+                                  value={ex.targetDistanceKm ?? ''}
+                                  onChange={(e) =>
+                                    handleUpdateExercise(
+                                      day.dayIndex,
+                                      ex.tempId,
+                                      'targetDistanceKm',
+                                      parseNonNegativeDecimalInput(e.target.value)
+                                    )
+                                  }
+                                  placeholder="opt"
+                                  className="w-16 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-center text-slate-900 dark:text-white placeholder-slate-400 font-bold shadow-2xs"
+                                />
+                              </div>
 
-                          <div className="flex items-center gap-1.5">
-                            <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
-                              Kg:
-                            </label>
-                            <input
-                              type="number"
-                              step="2.5"
-                              value={ex.targetWeightKg}
-                              onChange={(e) =>
-                                handleUpdateExercise(
-                                  day.dayIndex,
-                                  ex.tempId,
-                                  'targetWeightKg',
-                                  parseFloat(e.target.value) || 0
-                                )
-                              }
-                              className="w-16 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-center text-emerald-700 dark:text-emerald-400 font-extrabold shadow-2xs"
-                            />
-                          </div>
+                              <div className="flex items-center gap-1.5">
+                                <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                                  Pace/Zone:
+                                </label>
+                                <input
+                                  type="text"
+                                  value={ex.targetIntensity ?? ''}
+                                  onChange={(e) =>
+                                    handleUpdateExercise(
+                                      day.dayIndex,
+                                      ex.tempId,
+                                      'targetIntensity',
+                                      e.target.value
+                                    )
+                                  }
+                                  placeholder="e.g. Zone 2"
+                                  className="w-28 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs text-slate-900 dark:text-white placeholder-slate-400 font-medium shadow-2xs"
+                                />
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <div className="flex items-center gap-1.5">
+                                <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                                  Sets:
+                                </label>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  max="10"
+                                  value={ex.targetSets}
+                                  onChange={(e) =>
+                                    handleUpdateExercise(
+                                      day.dayIndex,
+                                      ex.tempId,
+                                      'targetSets',
+                                      parseInt(e.target.value) || 3
+                                    )
+                                  }
+                                  className="w-14 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-center text-slate-900 dark:text-white font-bold shadow-2xs"
+                                />
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                                  Reps:
+                                </label>
+                                <input
+                                  type="text"
+                                  value={ex.targetReps}
+                                  onChange={(e) =>
+                                    handleUpdateExercise(day.dayIndex, ex.tempId, 'targetReps', e.target.value)
+                                  }
+                                  placeholder="8-10"
+                                  className="w-20 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-center text-slate-900 dark:text-white font-bold shadow-2xs"
+                                />
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                                  Kg:
+                                </label>
+                                <input
+                                  type="number"
+                                  step="2.5"
+                                  value={ex.targetWeightKg}
+                                  onChange={(e) =>
+                                    handleUpdateExercise(
+                                      day.dayIndex,
+                                      ex.tempId,
+                                      'targetWeightKg',
+                                      parseFloat(e.target.value) || 0
+                                    )
+                                  }
+                                  className="w-16 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-center text-emerald-700 dark:text-emerald-400 font-extrabold shadow-2xs"
+                                />
+                              </div>
+                            </>
+                          )}
 
                           {!options.isInSuperset && (
                             <div className="flex items-center gap-1.5">

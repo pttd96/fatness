@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react'
 import {
+  Activity,
   Search,
   User,
   Calendar,
@@ -35,6 +36,11 @@ import {
   unlinkExercise,
   updateExerciseRestSeconds,
 } from '../lib/supersets'
+import {
+  isCardioExercise,
+  parseNonNegativeDecimalInput,
+  parsePositiveIntInput,
+} from '../lib/cardioLogParser'
 import type {
   ClientLookupResponse,
   Exercise,
@@ -75,6 +81,9 @@ export function CoachClients() {
   const [newSets, setNewSets] = useState<number>(3)
   const [newReps, setNewReps] = useState<string>('8-10')
   const [newWeight, setNewWeight] = useState<number>(60)
+  const [newDurationMinutes, setNewDurationMinutes] = useState<string>('20')
+  const [newDistanceKm, setNewDistanceKm] = useState<string>('')
+  const [newIntensity, setNewIntensity] = useState<string>('')
   const [newRestSeconds, setNewRestSeconds] = useState<string>('')
   const [newNotes, setNewNotes] = useState<string>('')
   const [addingExercise, setAddingExercise] = useState(false)
@@ -100,7 +109,7 @@ export function CoachClients() {
     setTimeout(() => setReorderNotice(null), 3500)
   }
 
-  // Local edits map: planned_exercise_id -> { target_sets, target_reps, target_weight_kg, rest_seconds, coaching_notes }
+  // Local edits map: planned_exercise_id -> editable targets
   const [exerciseEdits, setExerciseEdits] = useState<
     Record<
       string,
@@ -108,6 +117,9 @@ export function CoachClients() {
         target_sets: number
         target_reps: string
         target_weight_kg: number
+        target_duration_minutes: string
+        target_distance_km: string
+        target_intensity: string
         rest_seconds: string
         coaching_notes: string
       }
@@ -173,6 +185,15 @@ export function CoachClients() {
             target_sets: ex.target_sets ?? 3,
             target_reps: ex.target_reps ?? '10',
             target_weight_kg: ex.target_weight_kg ?? 0,
+            target_duration_minutes:
+              ex.target_duration_minutes !== null && ex.target_duration_minutes !== undefined
+                ? String(ex.target_duration_minutes)
+                : '',
+            target_distance_km:
+              ex.target_distance_km !== null && ex.target_distance_km !== undefined
+                ? String(ex.target_distance_km)
+                : '',
+            target_intensity: ex.target_intensity ?? '',
             rest_seconds: ex.rest_seconds !== null && ex.rest_seconds !== undefined ? String(ex.rest_seconds) : '',
             coaching_notes: ex.coaching_notes ?? '',
           }
@@ -196,7 +217,15 @@ export function CoachClients() {
 
   const handleFieldChange = (
     exerciseId: string,
-    field: 'target_sets' | 'target_reps' | 'target_weight_kg' | 'rest_seconds' | 'coaching_notes',
+    field:
+      | 'target_sets'
+      | 'target_reps'
+      | 'target_weight_kg'
+      | 'target_duration_minutes'
+      | 'target_distance_km'
+      | 'target_intensity'
+      | 'rest_seconds'
+      | 'coaching_notes',
     value: any
   ) => {
     setExerciseEdits((prev) => ({
@@ -214,6 +243,8 @@ export function CoachClients() {
     if (!clientData) return
     const edit = exerciseEdits[plannedExerciseId]
     if (!edit) return
+    const targetEx = clientData.active_plan?.exercises.find((e) => e.id === plannedExerciseId)
+    const isCardio = isCardioExercise(targetEx)
 
     setSavingExerciseId(plannedExerciseId)
     setSaveSuccessId(null)
@@ -222,13 +253,21 @@ export function CoachClients() {
       const updated = await api.coach.updatePlannedExercise(
         clientData.client_id,
         plannedExerciseId,
-        {
-          target_sets: Number(edit.target_sets),
-          target_reps: String(edit.target_reps),
-          target_weight_kg: Number(edit.target_weight_kg),
-          rest_seconds: parseRestSecondsInput(edit.rest_seconds),
-          coaching_notes: edit.coaching_notes,
-        }
+        isCardio
+          ? {
+              target_duration_minutes: parsePositiveIntInput(edit.target_duration_minutes),
+              target_distance_km: parseNonNegativeDecimalInput(edit.target_distance_km),
+              target_intensity: edit.target_intensity.trim() || null,
+              rest_seconds: parseRestSecondsInput(edit.rest_seconds),
+              coaching_notes: edit.coaching_notes,
+            }
+          : {
+              target_sets: Number(edit.target_sets),
+              target_reps: String(edit.target_reps),
+              target_weight_kg: Number(edit.target_weight_kg),
+              rest_seconds: parseRestSecondsInput(edit.rest_seconds),
+              coaching_notes: edit.coaching_notes,
+            }
       )
 
       // Update state in clientData
@@ -312,6 +351,15 @@ export function CoachClients() {
           target_sets: ex.target_sets ?? 3,
           target_reps: ex.target_reps ?? '10',
           target_weight_kg: ex.target_weight_kg ?? 0,
+          target_duration_minutes:
+            ex.target_duration_minutes !== null && ex.target_duration_minutes !== undefined
+              ? String(ex.target_duration_minutes)
+              : '',
+          target_distance_km:
+            ex.target_distance_km !== null && ex.target_distance_km !== undefined
+              ? String(ex.target_distance_km)
+              : '',
+          target_intensity: ex.target_intensity ?? '',
           rest_seconds: ex.rest_seconds !== null && ex.rest_seconds !== undefined ? String(ex.rest_seconds) : '',
           coaching_notes: ex.coaching_notes ?? '',
         }
@@ -432,6 +480,9 @@ export function CoachClients() {
     setNewSets(3)
     setNewReps('8-10')
     setNewWeight(60)
+    setNewDurationMinutes('20')
+    setNewDistanceKm('')
+    setNewIntensity('')
     setNewRestSeconds('')
     setNewNotes('')
     setIsAddModalOpen(true)
@@ -441,19 +492,36 @@ export function CoachClients() {
     e.preventDefault()
     if (!clientData || !selectedCatalogId) return
 
+    const chosenEx = catalog.find((c) => c.id === selectedCatalogId)
+    const isCardio = isCardioExercise(chosenEx)
+
     setAddingExercise(true)
     try {
       const parsedRest = parseRestSecondsInput(newRestSeconds)
-      const added = await api.coach.addExerciseToDay(clientData.client_id, {
-        exercise_id: selectedCatalogId,
-        day_index: targetDayIndex,
-        day_label: targetDayLabel,
-        target_sets: newSets,
-        target_reps: newReps,
-        target_weight_kg: newWeight,
-        rest_seconds: parsedRest,
-        coaching_notes: newNotes,
-      })
+      const added = await api.coach.addExerciseToDay(
+        clientData.client_id,
+        isCardio
+          ? {
+              exercise_id: selectedCatalogId,
+              day_index: targetDayIndex,
+              day_label: targetDayLabel,
+              target_duration_minutes: parsePositiveIntInput(newDurationMinutes),
+              target_distance_km: parseNonNegativeDecimalInput(newDistanceKm),
+              target_intensity: newIntensity.trim() || null,
+              rest_seconds: parsedRest,
+              coaching_notes: newNotes,
+            }
+          : {
+              exercise_id: selectedCatalogId,
+              day_index: targetDayIndex,
+              day_label: targetDayLabel,
+              target_sets: newSets,
+              target_reps: newReps,
+              target_weight_kg: newWeight,
+              rest_seconds: parsedRest,
+              coaching_notes: newNotes,
+            }
+      )
 
       setClientData((prev) => {
         if (!prev || !prev.active_plan) return prev
@@ -482,6 +550,15 @@ export function CoachClients() {
           target_sets: added.target_sets ?? newSets,
           target_reps: added.target_reps ?? newReps,
           target_weight_kg: added.target_weight_kg ?? newWeight,
+          target_duration_minutes:
+            added.target_duration_minutes !== null && added.target_duration_minutes !== undefined
+              ? String(added.target_duration_minutes)
+              : '',
+          target_distance_km:
+            added.target_distance_km !== null && added.target_distance_km !== undefined
+              ? String(added.target_distance_km)
+              : '',
+          target_intensity: added.target_intensity ?? '',
           rest_seconds:
             added.rest_seconds !== null && added.rest_seconds !== undefined
               ? String(added.rest_seconds)
@@ -1268,12 +1345,24 @@ export function CoachClients() {
                               target_sets: ex.target_sets ?? 3,
                               target_reps: ex.target_reps ?? '10',
                               target_weight_kg: ex.target_weight_kg ?? 0,
+                              target_duration_minutes:
+                                ex.target_duration_minutes !== null &&
+                                ex.target_duration_minutes !== undefined
+                                  ? String(ex.target_duration_minutes)
+                                  : '',
+                              target_distance_km:
+                                ex.target_distance_km !== null &&
+                                ex.target_distance_km !== undefined
+                                  ? String(ex.target_distance_km)
+                                  : '',
+                              target_intensity: ex.target_intensity ?? '',
                               rest_seconds:
                                 ex.rest_seconds !== null && ex.rest_seconds !== undefined
                                   ? String(ex.rest_seconds)
                                   : '',
                               coaching_notes: ex.coaching_notes ?? '',
                             }
+                            const isCardio = isCardioExercise(ex)
                             const isSaving = savingExerciseId === ex.id
                             const isSuccess = saveSuccessId === ex.id
                             const isDeleting = deletingExerciseId === ex.id
@@ -1310,9 +1399,17 @@ export function CoachClients() {
                                       {label}
                                     </span>
 
-                                    <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">
-                                      {ex.muscle_group}
-                                    </span>
+                                    {isCardio && (
+                                      <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-orange-800 dark:text-orange-300 bg-orange-50 dark:bg-orange-950/60 px-2 py-0.5 rounded border border-orange-200 dark:border-orange-800">
+                                        <Activity className="w-3 h-3" />
+                                        Cardio
+                                      </span>
+                                    )}
+                                    {ex.muscle_group && (
+                                      <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded border border-emerald-200 dark:border-emerald-800">
+                                        {ex.muscle_group.replace(/_/g, ' ')}
+                                      </span>
+                                    )}
 
                                     <span
                                       className={`px-1.5 py-0.2 rounded text-[10px] font-bold uppercase tracking-wider ${
@@ -1386,58 +1483,124 @@ export function CoachClients() {
                                       : 'grid-cols-2 sm:grid-cols-5'
                                   }`}
                                 >
-                                  <div>
-                                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                                      Sets
-                                    </label>
-                                    <input
-                                      type="number"
-                                      min="1"
-                                      max="20"
-                                      value={edits.target_sets}
-                                      onChange={(e) =>
-                                        handleFieldChange(
-                                          ex.id,
-                                          'target_sets',
-                                          parseInt(e.target.value) || 1
-                                        )
-                                      }
-                                      className="w-full px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
-                                    />
-                                  </div>
+                                  {isCardio ? (
+                                    <>
+                                      <div>
+                                        <label className="block text-[10px] font-bold uppercase tracking-wider text-orange-500 dark:text-orange-400 mb-1">
+                                          Duration (min)
+                                        </label>
+                                        <input
+                                          type="number"
+                                          min="1"
+                                          placeholder="20"
+                                          value={edits.target_duration_minutes}
+                                          onChange={(e) =>
+                                            handleFieldChange(
+                                              ex.id,
+                                              'target_duration_minutes',
+                                              e.target.value
+                                            )
+                                          }
+                                          className="w-full px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-orange-300 dark:border-orange-800 text-xs font-semibold text-slate-900 dark:text-white focus:border-orange-500 outline-none"
+                                        />
+                                      </div>
 
-                                  <div>
-                                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                                      Reps
-                                    </label>
-                                    <input
-                                      type="text"
-                                      value={edits.target_reps}
-                                      onChange={(e) =>
-                                        handleFieldChange(ex.id, 'target_reps', e.target.value)
-                                      }
-                                      className="w-full px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
-                                    />
-                                  </div>
+                                      <div>
+                                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                                          Distance (km)
+                                        </label>
+                                        <input
+                                          type="number"
+                                          min="0"
+                                          step="0.1"
+                                          placeholder="opt"
+                                          value={edits.target_distance_km}
+                                          onChange={(e) =>
+                                            handleFieldChange(
+                                              ex.id,
+                                              'target_distance_km',
+                                              e.target.value
+                                            )
+                                          }
+                                          className="w-full px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-500 outline-none"
+                                        />
+                                      </div>
 
-                                  <div>
-                                    <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
-                                      Weight (kg)
-                                    </label>
-                                    <input
-                                      type="number"
-                                      step="0.5"
-                                      value={edits.target_weight_kg}
-                                      onChange={(e) =>
-                                        handleFieldChange(
-                                          ex.id,
-                                          'target_weight_kg',
-                                          parseFloat(e.target.value) || 0
-                                        )
-                                      }
-                                      className="w-full px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
-                                    />
-                                  </div>
+                                      <div>
+                                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                                          Intensity / Pace
+                                        </label>
+                                        <input
+                                          type="text"
+                                          placeholder="Zone 2, Incline..."
+                                          value={edits.target_intensity}
+                                          onChange={(e) =>
+                                            handleFieldChange(
+                                              ex.id,
+                                              'target_intensity',
+                                              e.target.value
+                                            )
+                                          }
+                                          className="w-full px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-500 outline-none"
+                                        />
+                                      </div>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <div>
+                                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                                          Sets
+                                        </label>
+                                        <input
+                                          type="number"
+                                          min="1"
+                                          max="20"
+                                          value={edits.target_sets}
+                                          onChange={(e) =>
+                                            handleFieldChange(
+                                              ex.id,
+                                              'target_sets',
+                                              parseInt(e.target.value) || 1
+                                            )
+                                          }
+                                          className="w-full px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
+                                        />
+                                      </div>
+
+                                      <div>
+                                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                                          Reps
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={edits.target_reps}
+                                          onChange={(e) =>
+                                            handleFieldChange(ex.id, 'target_reps', e.target.value)
+                                          }
+                                          className="w-full px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
+                                        />
+                                      </div>
+
+                                      <div>
+                                        <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                                          Weight (kg)
+                                        </label>
+                                        <input
+                                          type="number"
+                                          step="0.5"
+                                          value={edits.target_weight_kg}
+                                          onChange={(e) =>
+                                            handleFieldChange(
+                                              ex.id,
+                                              'target_weight_kg',
+                                              parseFloat(e.target.value) || 0
+                                            )
+                                          }
+                                          className="w-full px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
+                                        />
+                                      </div>
+                                    </>
+                                  )}
 
                                   {!options.isInSuperset && (
                                     <div>
@@ -1883,62 +2046,132 @@ export function CoachClients() {
                 />
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
-                    Target Sets
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    max="15"
-                    value={newSets}
-                    onChange={(e) => setNewSets(parseInt(e.target.value) || 1)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
-                  />
-                </div>
+              {(() => {
+                const chosen = catalog.find((c) => c.id === selectedCatalogId)
+                const isCardio = isCardioExercise(chosen)
+                if (isCardio) {
+                  return (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold uppercase tracking-wider text-orange-600 dark:text-orange-400 mb-1.5">
+                          Duration (min)
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          value={newDurationMinutes}
+                          onChange={(e) => setNewDurationMinutes(e.target.value)}
+                          placeholder="20"
+                          className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-orange-300 dark:border-orange-800 text-sm text-slate-900 dark:text-white focus:border-orange-500 outline-none"
+                        />
+                      </div>
 
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
-                    Target Reps
-                  </label>
-                  <input
-                    type="text"
-                    value={newReps}
-                    onChange={(e) => setNewReps(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
-                  />
-                </div>
+                      <div>
+                        <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
+                          Distance (km)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.1"
+                          value={newDistanceKm}
+                          onChange={(e) => setNewDistanceKm(e.target.value)}
+                          placeholder="Optional"
+                          className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-500 outline-none"
+                        />
+                      </div>
 
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
-                    Weight (kg)
-                  </label>
-                  <input
-                    type="number"
-                    step="0.5"
-                    value={newWeight}
-                    onChange={(e) => setNewWeight(parseFloat(e.target.value) || 0)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
-                  />
-                </div>
+                      <div>
+                        <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
+                          Intensity / Pace
+                        </label>
+                        <input
+                          type="text"
+                          value={newIntensity}
+                          onChange={(e) => setNewIntensity(e.target.value)}
+                          placeholder="Zone 2"
+                          className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-500 outline-none"
+                        />
+                      </div>
 
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
-                    Rest (s)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="5"
-                    inputMode="numeric"
-                    placeholder="Optional"
-                    value={newRestSeconds}
-                    onChange={(e) => setNewRestSeconds(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-500 outline-none"
-                  />
-                </div>
-              </div>
+                      <div>
+                        <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
+                          Rest (s)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="5"
+                          inputMode="numeric"
+                          placeholder="Optional"
+                          value={newRestSeconds}
+                          onChange={(e) => setNewRestSeconds(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-500 outline-none"
+                        />
+                      </div>
+                    </div>
+                  )
+                }
+
+                return (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
+                        Target Sets
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="15"
+                        value={newSets}
+                        onChange={(e) => setNewSets(parseInt(e.target.value) || 1)}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
+                        Target Reps
+                      </label>
+                      <input
+                        type="text"
+                        value={newReps}
+                        onChange={(e) => setNewReps(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
+                        Weight (kg)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        value={newWeight}
+                        onChange={(e) => setNewWeight(parseFloat(e.target.value) || 0)}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
+                        Rest (s)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="5"
+                        inputMode="numeric"
+                        placeholder="Optional"
+                        value={newRestSeconds}
+                        onChange={(e) => setNewRestSeconds(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-500 outline-none"
+                      />
+                    </div>
+                  </div>
+                )
+              })()}
 
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">

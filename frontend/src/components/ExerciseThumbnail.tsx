@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
-import { Dumbbell, ExternalLink, Play } from 'lucide-react'
+import { Activity, Dumbbell, ExternalLink, Play } from 'lucide-react'
 import { resolveExerciseThumbnail } from '../lib/youtube'
 
 interface ExerciseThumbnailProps {
   name: string
-  muscleGroup?: string
+  exerciseType?: string
+  muscleGroup?: string | null
   youtubeUrl?: string | null
   thumbnailUrl?: string | null
   imageUrl?: string | null
@@ -22,12 +23,14 @@ const MUSCLE_GRADIENTS: Record<string, string> = {
   arms: 'from-rose-500/15 via-pink-500/10 to-slate-100 dark:from-rose-950/75 dark:via-slate-900 dark:to-slate-900',
   core: 'from-cyan-500/15 via-emerald-500/10 to-slate-100 dark:from-cyan-950/80 dark:via-slate-900 dark:to-slate-900',
   full_body: 'from-emerald-500/15 via-indigo-500/10 to-slate-100 dark:from-emerald-950/80 dark:via-slate-900 dark:to-slate-900',
+  cardio: 'from-orange-500/20 via-rose-500/10 to-slate-100 dark:from-orange-950/80 dark:via-slate-900 dark:to-slate-900',
 }
 
 type LoadStage = 'primary' | 'fallback' | 'failed'
 
 export function ExerciseThumbnail({
   name,
+  exerciseType,
   muscleGroup,
   youtubeUrl,
   thumbnailUrl,
@@ -77,8 +80,9 @@ export function ExerciseThumbnail({
   }
 
   const hasNonYouTubeLink = Boolean(youtubeUrl?.trim() && !resolved)
+  const isCardio = exerciseType?.toLowerCase() === 'cardio'
   const gradientClass =
-    MUSCLE_GRADIENTS[muscleGroup || ''] ||
+    (isCardio ? MUSCLE_GRADIENTS.cardio : MUSCLE_GRADIENTS[muscleGroup || '']) ||
     'from-slate-200/80 via-slate-100 to-slate-50 dark:from-slate-800 dark:via-slate-900 dark:to-slate-900'
 
   if (variant === 'compact') {
@@ -142,6 +146,8 @@ export function ExerciseThumbnail({
           <div className="p-2.5 rounded-2xl bg-white/80 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/70 text-slate-500 dark:text-slate-400 shadow-sm">
             {hasNonYouTubeLink ? (
               <ExternalLink className="w-5 h-5" />
+            ) : isCardio ? (
+              <Activity className="w-5 h-5 text-orange-500 dark:text-orange-400" />
             ) : (
               <Dumbbell className="w-5 h-5" />
             )}
