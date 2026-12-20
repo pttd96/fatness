@@ -20,6 +20,52 @@ use crate::{
     AppState,
 };
 
+pub(crate) fn normalize_superset_group(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+pub(crate) fn validate_rest_seconds(val: Option<i32>) -> Result<Option<i32>, AppError> {
+    if let Some(secs) = val {
+        if secs < 0 {
+            return Err(AppError::BadRequest(
+                "rest_seconds must be greater than or equal to 0".to_string(),
+            ));
+        }
+    }
+    Ok(val)
+}
+
+/// Clears `superset_group` on any group within a day that has fewer than 2 exercises.
+/// Intentionally preserves `rest_seconds` since solo exercises also support rest times.
+pub(crate) async fn dissolve_singleton_supersets(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    weekly_plan_id: Uuid,
+) -> Result<(), AppError> {
+    sqlx::query(
+        r#"
+        UPDATE public.planned_exercises
+        SET superset_group = NULL
+        WHERE weekly_plan_id = $1
+          AND superset_group IS NOT NULL
+          AND (day_index, superset_group) IN (
+              SELECT day_index, superset_group
+              FROM public.planned_exercises
+              WHERE weekly_plan_id = $1
+                AND superset_group IS NOT NULL
+              GROUP BY day_index, superset_group
+              HAVING COUNT(*) < 2
+          )
+        "#,
+    )
+    .bind(weekly_plan_id)
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(())
+}
+
 pub async fn get_current_plan(
     auth_user: AuthUser,
     State(state): State<AppState>,
@@ -49,6 +95,7 @@ pub async fn get_current_plan(
                pe.exercise_order, pe.target_sets, pe.target_reps, pe.target_weight_kg,
                pe.coaching_notes, pe.actual_log, pe.logged_at,
                pe.status, pe.created_by, pe.updated_by,
+               pe.superset_group, pe.rest_seconds,
                e.name AS exercise_name, e.muscle_group, e.youtube_url
         FROM public.planned_exercises pe
         JOIN public.exercises e ON e.id = pe.exercise_id
@@ -87,6 +134,7 @@ pub async fn get_plan(
                pe.exercise_order, pe.target_sets, pe.target_reps, pe.target_weight_kg,
                pe.coaching_notes, pe.actual_log, pe.logged_at,
                pe.status, pe.created_by, pe.updated_by,
+               pe.superset_group, pe.rest_seconds,
                e.name AS exercise_name, e.muscle_group, e.youtube_url
         FROM public.planned_exercises pe
         JOIN public.exercises e ON e.id = pe.exercise_id
@@ -207,6 +255,8 @@ pub async fn create_plan(
         let coaching_notes = ex.coaching_notes.as_deref().filter(|s| !s.trim().is_empty());
         let target_reps = ex.target_reps.as_deref().filter(|s| !s.trim().is_empty());
         let actual_log = ex.actual_log.as_deref().filter(|s| !s.trim().is_empty());
+        let superset_group = normalize_superset_group(ex.superset_group.as_deref());
+        let rest_seconds = validate_rest_seconds(ex.rest_seconds)?;
         let status = if actual_log.is_some() { "completed" } else { "active" };
 
         sqlx::query(
@@ -214,9 +264,9 @@ pub async fn create_plan(
             INSERT INTO public.planned_exercises (
                 weekly_plan_id, exercise_id, day_label, day_index, exercise_order,
                 target_sets, target_reps, target_weight_kg, coaching_notes, actual_log, logged_at,
-                status, created_by, updated_by
+                status, created_by, updated_by, superset_group, rest_seconds
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $10 IS NOT NULL THEN now() ELSE NULL END, $11, $12, $12)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $10 IS NOT NULL THEN now() ELSE NULL END, $11, $12, $12, $13, $14)
             "#,
         )
         .bind(plan.id)
@@ -231,10 +281,13 @@ pub async fn create_plan(
         .bind(actual_log)
         .bind(status)
         .bind(&email)
+        .bind(&superset_group)
+        .bind(rest_seconds)
         .execute(&mut *tx)
         .await?;
     }
 
+    dissolve_singleton_supersets(&mut tx, plan.id).await?;
     tx.commit().await?;
 
     let exercises = sqlx::query_as::<_, PlannedExerciseWithDetails>(
@@ -243,6 +296,7 @@ pub async fn create_plan(
                pe.exercise_order, pe.target_sets, pe.target_reps, pe.target_weight_kg,
                pe.coaching_notes, pe.actual_log, pe.logged_at,
                pe.status, pe.created_by, pe.updated_by,
+               pe.superset_group, pe.rest_seconds,
                e.name AS exercise_name, e.muscle_group, e.youtube_url
         FROM public.planned_exercises pe
         JOIN public.exercises e ON e.id = pe.exercise_id
@@ -365,6 +419,8 @@ pub async fn add_planned_exercise(
     let coaching_notes = payload.coaching_notes.as_deref().filter(|s| !s.trim().is_empty());
     let target_reps = payload.target_reps.as_deref().filter(|s| !s.trim().is_empty());
     let actual_log = payload.actual_log.as_deref().filter(|s| !s.trim().is_empty());
+    let superset_group = normalize_superset_group(payload.superset_group.as_deref());
+    let rest_seconds = validate_rest_seconds(payload.rest_seconds)?;
 
     let email = auth_user.email.clone();
     let inserted_id = sqlx::query_scalar::<_, Uuid>(
@@ -372,9 +428,9 @@ pub async fn add_planned_exercise(
         INSERT INTO public.planned_exercises (
             weekly_plan_id, exercise_id, day_label, day_index, exercise_order,
             target_sets, target_reps, target_weight_kg, coaching_notes, actual_log, logged_at,
-            status, created_by, updated_by
+            status, created_by, updated_by, superset_group, rest_seconds
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $10 IS NOT NULL THEN now() ELSE NULL END, 'active', $11, $11)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CASE WHEN $10 IS NOT NULL THEN now() ELSE NULL END, 'active', $11, $11, $12, $13)
         RETURNING id
         "#,
     )
@@ -389,6 +445,8 @@ pub async fn add_planned_exercise(
     .bind(coaching_notes)
     .bind(actual_log)
     .bind(&email)
+    .bind(&superset_group)
+    .bind(rest_seconds)
     .fetch_one(&state.db)
     .await?;
 
@@ -398,6 +456,7 @@ pub async fn add_planned_exercise(
                pe.exercise_order, pe.target_sets, pe.target_reps, pe.target_weight_kg,
                pe.coaching_notes, pe.actual_log, pe.logged_at,
                pe.status, pe.created_by, pe.updated_by,
+               pe.superset_group, pe.rest_seconds,
                e.name AS exercise_name, e.muscle_group, e.youtube_url
         FROM public.planned_exercises pe
         JOIN public.exercises e ON e.id = pe.exercise_id
@@ -431,16 +490,29 @@ pub async fn reorder_planned_exercises(
     .await?
     .ok_or_else(|| AppError::NotFound(format!("Plan {} not found", plan_id)))?;
 
-    // 2. Atomically update exercise_order (and optionally day_index/day_label) within a transaction
+    // 2. Atomically update exercise_order (and optionally day_index/day_label, superset_group, rest_seconds)
     let mut tx = state.db.begin().await?;
     for item in &payload.items {
+        let update_superset = item.superset_group.is_some();
+        let superset_val = match &item.superset_group {
+            Some(inner) => normalize_superset_group(inner.as_deref()),
+            None => None,
+        };
+        let update_rest = item.rest_seconds.is_some();
+        let rest_val = match item.rest_seconds {
+            Some(inner) => validate_rest_seconds(inner)?,
+            None => None,
+        };
+
         if let (Some(day_idx), Some(day_lbl)) = (item.day_index, &item.day_label) {
             sqlx::query(
                 r#"
                 UPDATE public.planned_exercises
                 SET day_index = $1,
                     day_label = $2,
-                    exercise_order = $3
+                    exercise_order = $3,
+                    superset_group = CASE WHEN $6 THEN $7 ELSE superset_group END,
+                    rest_seconds = CASE WHEN $8 THEN $9 ELSE rest_seconds END
                 WHERE id = $4 AND weekly_plan_id = $5
                 "#,
             )
@@ -449,23 +521,34 @@ pub async fn reorder_planned_exercises(
             .bind(item.exercise_order)
             .bind(item.id)
             .bind(plan.id)
+            .bind(update_superset)
+            .bind(&superset_val)
+            .bind(update_rest)
+            .bind(rest_val)
             .execute(&mut *tx)
             .await?;
         } else {
             sqlx::query(
                 r#"
                 UPDATE public.planned_exercises
-                SET exercise_order = $1
+                SET exercise_order = $1,
+                    superset_group = CASE WHEN $4 THEN $5 ELSE superset_group END,
+                    rest_seconds = CASE WHEN $6 THEN $7 ELSE rest_seconds END
                 WHERE id = $2 AND weekly_plan_id = $3
                 "#,
             )
             .bind(item.exercise_order)
             .bind(item.id)
             .bind(plan.id)
+            .bind(update_superset)
+            .bind(&superset_val)
+            .bind(update_rest)
+            .bind(rest_val)
             .execute(&mut *tx)
             .await?;
         }
     }
+    dissolve_singleton_supersets(&mut tx, plan.id).await?;
     tx.commit().await?;
 
     // 3. Return full updated plan with exercises ordered by day_index ASC, exercise_order ASC
@@ -475,6 +558,7 @@ pub async fn reorder_planned_exercises(
                pe.exercise_order, pe.target_sets, pe.target_reps, pe.target_weight_kg,
                pe.coaching_notes, pe.actual_log, pe.logged_at,
                pe.status, pe.created_by, pe.updated_by,
+               pe.superset_group, pe.rest_seconds,
                e.name AS exercise_name, e.muscle_group, e.youtube_url
         FROM public.planned_exercises pe
         JOIN public.exercises e ON e.id = pe.exercise_id

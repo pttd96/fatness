@@ -19,9 +19,24 @@ import {
   Sparkles,
   ArrowUpDown,
   Circle,
+  Link2,
+  Unlink,
 } from 'lucide-react'
 import { api } from '../lib/api'
 import { ExerciseCombobox } from '../components/ExerciseCombobox'
+import { SupersetConnector } from '../components/SupersetConnector'
+import {
+  buildDayBlocks,
+  formatRestSeconds,
+  linkBlockWithNext,
+  moveDayBlock,
+  moveMemberInSuperset,
+  normalizeDayOrder,
+  parseRestSecondsInput,
+  ungroupSuperset,
+  unlinkExercise,
+  updateExerciseRestSeconds,
+} from '../lib/supersets'
 import { useAuth } from '../hooks/useAuth'
 import { MOCK_EXERCISES } from '../lib/mockData'
 import type {
@@ -54,9 +69,9 @@ export function Dashboard() {
   const [isEditing, setIsEditing] = useState(false)
   const [savingPlan, setSavingPlan] = useState(false)
 
-  // Drag and Drop reordering state
-  const [draggedItem, setDraggedItem] = useState<{ dayIndex: number; index: number } | null>(null)
-  const [dragOverItem, setDragOverItem] = useState<{ dayIndex: number; index: number } | null>(null)
+  // Drag and Drop reordering state (operates on blocks so supersets never split)
+  const [draggedBlock, setDraggedBlock] = useState<{ dayIndex: number; blockIndex: number } | null>(null)
+  const [dragOverBlock, setDragOverBlock] = useState<{ dayIndex: number; blockIndex: number } | null>(null)
 
   // Add Exercise Modal state
   const [isAddModalOpen, setIsAddModalOpen] = useState(false)
@@ -65,6 +80,7 @@ export function Dashboard() {
   const [modalSets, setModalSets] = useState(3)
   const [modalReps, setModalReps] = useState('8-10')
   const [modalWeight, setModalWeight] = useState(50)
+  const [modalRestSeconds, setModalRestSeconds] = useState('')
   const [modalNotes, setModalNotes] = useState('')
   const [modalMuscle, setModalMuscle] = useState<MuscleGroup | 'all'>('all')
 
@@ -104,32 +120,40 @@ export function Dashboard() {
     setTimeout(() => setNotice(null), 3000)
   }
 
-  // Persist plan changes to backend
+  // Persist full plan changes to backend (used for Add/Remove/Day Label edits)
   const persistPlan = async (updatedPlan: WeeklyPlanWithExercises, msg?: string) => {
     setSavingPlan(true)
     setError(null)
     try {
-      const dayCounters: Record<number, number> = {}
-      const sortedExercises = [...updatedPlan.exercises].sort((a, b) => {
-        if (a.day_index !== b.day_index) return a.day_index - b.day_index
-        return (a.exercise_order || 0) - (b.exercise_order || 0)
-      })
+      // Normalize each day's exercises so supersets are contiguous and <2 member groups dissolve
+      const byDay = new Map<number, PlannedExerciseWithDetails[]>()
+      for (const ex of updatedPlan.exercises) {
+        const list = byDay.get(ex.day_index) || []
+        list.push(ex)
+        byDay.set(ex.day_index, list)
+      }
 
-      const formattedExercises: CreatePlannedExerciseInput[] = sortedExercises.map((ex) => {
-        const currentOrder = (dayCounters[ex.day_index] || 0) + 1
-        dayCounters[ex.day_index] = currentOrder
-        return {
-          exercise_id: ex.exercise_id,
-          day_label: ex.day_label,
-          day_index: ex.day_index,
-          exercise_order: ex.exercise_order || currentOrder,
-          target_sets: ex.target_sets,
-          target_reps: ex.target_reps,
-          target_weight_kg: ex.target_weight_kg,
-          coaching_notes: ex.coaching_notes,
-          actual_log: ex.actual_log,
-        }
-      })
+      const formattedExercises: CreatePlannedExerciseInput[] = []
+      Array.from(byDay.entries())
+        .sort(([a], [b]) => a - b)
+        .forEach(([, dayList]) => {
+          const normalized = normalizeDayOrder(dayList)
+          normalized.forEach((ex, idx) => {
+            formattedExercises.push({
+              exercise_id: ex.exercise_id,
+              day_label: ex.day_label,
+              day_index: ex.day_index,
+              exercise_order: idx + 1,
+              target_sets: ex.target_sets,
+              target_reps: ex.target_reps,
+              target_weight_kg: ex.target_weight_kg,
+              coaching_notes: ex.coaching_notes,
+              actual_log: ex.actual_log,
+              superset_group: ex.superset_group ?? null,
+              rest_seconds: ex.rest_seconds ?? null,
+            })
+          })
+        })
 
       const savedResult = await api.plans.create({
         week_start: updatedPlan.week_start,
@@ -143,7 +167,6 @@ export function Dashboard() {
       if (msg) showNotice(msg)
     } catch (err: any) {
       console.warn('Persist to backend failed:', err)
-      // Save locally to keep state consistent for guest users
       try {
         localStorage.setItem('fatness_current_plan', JSON.stringify(updatedPlan))
       } catch {}
@@ -153,29 +176,16 @@ export function Dashboard() {
     }
   }
 
-  // Reorder exercises within a day
-  const handleMoveExercise = async (dayIndex: number, fromIdx: number, toIdx: number) => {
+  // Atomically persist order, superset_group, and rest_seconds for a single day without touching logs
+  const persistDayStructure = async (
+    dayIndex: number,
+    nextDayExercises: PlannedExerciseWithDetails[],
+    noticeMsg?: string
+  ) => {
     if (!plan) return
-    const dayExercises = plan.exercises
-      .filter((e) => e.day_index === dayIndex)
-      .slice()
-      .sort((a, b) => (a.exercise_order || 0) - (b.exercise_order || 0))
-
-    if (toIdx < 0 || toIdx >= dayExercises.length || fromIdx === toIdx) return
-
-    // Reorder dayExercises
-    const [moved] = dayExercises.splice(fromIdx, 1)
-    dayExercises.splice(toIdx, 0, moved)
-
-    // Re-assign exercise_order for this day (1..N)
-    const updatedDayExercises = dayExercises.map((ex, idx) => ({
-      ...ex,
-      exercise_order: idx + 1,
-    }))
-
-    // Build full updated exercises array
+    const normalizedDay = normalizeDayOrder(nextDayExercises)
     const otherExercises = plan.exercises.filter((e) => e.day_index !== dayIndex)
-    const allUpdatedExercises = [...otherExercises, ...updatedDayExercises].sort((a, b) => {
+    const allUpdatedExercises = [...otherExercises, ...normalizedDay].sort((a, b) => {
       if (a.day_index !== b.day_index) return a.day_index - b.day_index
       return (a.exercise_order || 0) - (b.exercise_order || 0)
     })
@@ -185,13 +195,13 @@ export function Dashboard() {
       exercises: allUpdatedExercises,
     }
 
-    // Optimistic UI update
     setPlan(updatedPlan)
 
-    // Prepare items for backend reorder
-    const items = updatedDayExercises.map((ex) => ({
+    const items = normalizedDay.map((ex) => ({
       id: ex.id,
       exercise_order: ex.exercise_order,
+      superset_group: ex.superset_group ?? null,
+      rest_seconds: ex.rest_seconds ?? null,
     }))
 
     try {
@@ -200,46 +210,109 @@ export function Dashboard() {
       try {
         localStorage.setItem('fatness_current_plan', JSON.stringify(savedResult))
       } catch {}
-      showNotice(`Reordered exercises in ${dayExercises[0]?.day_label || `Day ${dayIndex}`}`)
+      if (noticeMsg) showNotice(noticeMsg)
     } catch (err) {
-      console.warn('Backend reorder failed, keeping local changes:', err)
+      console.warn('Backend reorder/superset update failed, keeping local changes:', err)
       try {
         localStorage.setItem('fatness_current_plan', JSON.stringify(updatedPlan))
       } catch {}
-      showNotice(`Reordered exercises in ${dayExercises[0]?.day_label || `Day ${dayIndex}`}`)
+      if (noticeMsg) showNotice(noticeMsg)
     }
   }
 
-  // HTML5 Drag and drop handlers
-  const handleDragStart = (e: React.DragEvent, dayIndex: number, index: number) => {
-    e.dataTransfer.setData('text/plain', `${dayIndex}:${index}`)
+  const getSortedDayExercises = (dayIndex: number): PlannedExerciseWithDetails[] => {
+    if (!plan) return []
+    return plan.exercises
+      .filter((e) => e.day_index === dayIndex)
+      .slice()
+      .sort((a, b) => (a.exercise_order || 0) - (b.exercise_order || 0))
+  }
+
+  // Move entire block (solo exercise OR whole superset) within a day
+  const handleMoveBlock = async (dayIndex: number, fromBlockIdx: number, toBlockIdx: number) => {
+    const dayExercises = getSortedDayExercises(dayIndex)
+    if (fromBlockIdx === toBlockIdx) return
+    const nextDay = moveDayBlock(dayExercises, fromBlockIdx, toBlockIdx)
+    await persistDayStructure(
+      dayIndex,
+      nextDay,
+      `Reordered exercises in ${dayExercises[0]?.day_label || `Day ${dayIndex}`}`
+    )
+  }
+
+  // Reorder members inside a superset
+  const handleMoveSupersetMember = async (
+    dayIndex: number,
+    groupId: string,
+    fromMemberIdx: number,
+    toMemberIdx: number
+  ) => {
+    const dayExercises = getSortedDayExercises(dayIndex)
+    const nextDay = moveMemberInSuperset(dayExercises, groupId, fromMemberIdx, toMemberIdx)
+    await persistDayStructure(dayIndex, nextDay, 'Updated superset exercise order')
+  }
+
+  // Link a block with the block right below it into a superset
+  const handleLinkBlockWithNext = async (dayIndex: number, blockIndex: number) => {
+    const dayExercises = getSortedDayExercises(dayIndex)
+    const nextDay = linkBlockWithNext(dayExercises, blockIndex)
+    await persistDayStructure(dayIndex, nextDay, 'Grouped exercises into superset')
+  }
+
+  // Unlink a single exercise from its superset
+  const handleUnlinkExercise = async (dayIndex: number, exerciseId: string) => {
+    const dayExercises = getSortedDayExercises(dayIndex)
+    const nextDay = unlinkExercise(dayExercises, exerciseId)
+    await persistDayStructure(dayIndex, nextDay, 'Removed exercise from superset')
+  }
+
+  // Ungroup an entire superset
+  const handleUngroupSuperset = async (dayIndex: number, groupId: string) => {
+    const dayExercises = getSortedDayExercises(dayIndex)
+    const nextDay = ungroupSuperset(dayExercises, groupId)
+    await persistDayStructure(dayIndex, nextDay, 'Ungrouped superset')
+  }
+
+  // Update rest_seconds for any exercise (solo or superset member)
+  const handleUpdateRestSeconds = async (
+    dayIndex: number,
+    exerciseId: string,
+    restSeconds: number | null
+  ) => {
+    const dayExercises = getSortedDayExercises(dayIndex)
+    const nextDay = updateExerciseRestSeconds(dayExercises, exerciseId, restSeconds)
+    await persistDayStructure(dayIndex, nextDay)
+  }
+
+  // HTML5 Drag and drop handlers (block-level so supersets never split)
+  const handleBlockDragStart = (e: React.DragEvent, dayIndex: number, blockIndex: number) => {
+    e.dataTransfer.setData('text/plain', `${dayIndex}:${blockIndex}`)
     e.dataTransfer.effectAllowed = 'move'
-    setDraggedItem({ dayIndex, index })
+    setDraggedBlock({ dayIndex, blockIndex })
   }
 
-  const handleDragOver = (e: React.DragEvent, dayIndex: number, index: number) => {
+  const handleBlockDragOver = (e: React.DragEvent, dayIndex: number, blockIndex: number) => {
     e.preventDefault()
-    if (!draggedItem || draggedItem.dayIndex !== dayIndex) return
-    if (dragOverItem?.dayIndex !== dayIndex || dragOverItem?.index !== index) {
-      setDragOverItem({ dayIndex, index })
+    if (!draggedBlock || draggedBlock.dayIndex !== dayIndex) return
+    if (dragOverBlock?.dayIndex !== dayIndex || dragOverBlock?.blockIndex !== blockIndex) {
+      setDragOverBlock({ dayIndex, blockIndex })
     }
   }
 
-  const handleDragEnd = () => {
-    setDraggedItem(null)
-    setDragOverItem(null)
+  const handleBlockDragEnd = () => {
+    setDraggedBlock(null)
+    setDragOverBlock(null)
   }
 
-  const handleDrop = async (e: React.DragEvent, targetDayIndex: number, targetIndex: number) => {
+  const handleBlockDrop = async (e: React.DragEvent, targetDayIndex: number, targetBlockIndex: number) => {
     e.preventDefault()
-    if (!draggedItem) return
-    if (draggedItem.dayIndex !== targetDayIndex) return
-    const from = draggedItem.index
-    const to = targetIndex
-    setDraggedItem(null)
-    setDragOverItem(null)
+    if (!draggedBlock || draggedBlock.dayIndex !== targetDayIndex) return
+    const from = draggedBlock.blockIndex
+    const to = targetBlockIndex
+    setDraggedBlock(null)
+    setDragOverBlock(null)
     if (from !== to) {
-      await handleMoveExercise(targetDayIndex, from, to)
+      await handleMoveBlock(targetDayIndex, from, to)
     }
   }
 
@@ -247,8 +320,14 @@ export function Dashboard() {
   const handleRemoveExercise = async (exerciseId: string) => {
     if (!plan) return
     const targetEx = plan.exercises.find((e) => e.id === exerciseId)
-    const updatedExercises = plan.exercises.filter((e) => e.id !== exerciseId)
-    const updatedPlan = { ...plan, exercises: updatedExercises }
+    const remaining = plan.exercises.filter((e) => e.id !== exerciseId)
+    const normalizedRemaining = targetEx
+      ? [
+          ...remaining.filter((e) => e.day_index !== targetEx.day_index),
+          ...normalizeDayOrder(remaining.filter((e) => e.day_index === targetEx.day_index)),
+        ]
+      : remaining
+    const updatedPlan = { ...plan, exercises: normalizedRemaining }
     setPlan(updatedPlan)
     await persistPlan(updatedPlan, `Removed "${targetEx?.exercise_name || 'exercise'}" from plan`)
   }
@@ -261,6 +340,7 @@ export function Dashboard() {
     setModalSets(3)
     setModalReps('8-10')
     setModalWeight(50)
+    setModalRestSeconds('')
     setModalNotes('')
     setModalMuscle('all')
     setIsAddModalOpen(true)
@@ -288,6 +368,8 @@ export function Dashboard() {
       actual_log: null,
       logged_at: null,
       status: 'active',
+      superset_group: null,
+      rest_seconds: parseRestSecondsInput(modalRestSeconds),
       exercise_name: chosenEx.name,
       muscle_group: chosenEx.muscle_group,
       youtube_url: chosenEx.youtube_url || null,
@@ -495,7 +577,7 @@ export function Dashboard() {
             <div>
               <p className="font-bold">Edit Mode Active</p>
               <p className="text-xs text-emerald-700 dark:text-emerald-400">
-                Use the up/down arrows or drag & drop to reorder exercises, click the trash icon to remove, or "+ Add Exercise" to insert exercises into any session.
+                Drag &amp; drop or use arrows to reorder, click the link icon to group exercises into a superset, set optional rest times, or click &ldquo;+ Add Exercise&rdquo;.
               </p>
             </div>
           </div>
@@ -606,154 +688,457 @@ export function Dashboard() {
                     )}
                   </div>
 
-                  {/* Exercise Preview List */}
-                  <div
-                    className={`mb-4 ${
-                      isEditing
-                        ? 'space-y-1.5'
-                        : 'divide-y divide-slate-100 dark:divide-slate-800/70'
-                    }`}
-                  >
+                  {/* Exercise Preview List (Blocks: Solo + Superset) */}
+                  <div className={`mb-4 ${isEditing ? 'space-y-2' : 'space-y-1.5'}`}>
                     {dayData.exercises.length === 0 ? (
                       <div className="text-center py-6 text-xs text-slate-400 dark:text-slate-500 italic">
                         No exercises in this session. Click "+ Add Exercise" below.
                       </div>
                     ) : (
-                      dayData.exercises.map((ex, idx) => {
-                        const isCompleted = ex.status === 'completed' || Boolean(ex.logged_at)
-                        const isBeingDragged =
-                          draggedItem?.dayIndex === dayIndex && draggedItem?.index === idx
-                        const isDragOver =
-                          dragOverItem?.dayIndex === dayIndex && dragOverItem?.index === idx
+                      (() => {
+                        const dayBlocks = buildDayBlocks(dayData.exercises)
+                        return dayBlocks.map((block, bIdx) => {
+                          const isBeingDragged =
+                            draggedBlock?.dayIndex === dayIndex && draggedBlock?.blockIndex === bIdx
+                          const isDragOver =
+                            dragOverBlock?.dayIndex === dayIndex && dragOverBlock?.blockIndex === bIdx
 
-                        return (
-                          <div
-                            key={ex.id}
-                            draggable={isEditing}
-                            onDragStart={(e) => handleDragStart(e, dayIndex, idx)}
-                            onDragOver={(e) => handleDragOver(e, dayIndex, idx)}
-                            onDrop={(e) => handleDrop(e, dayIndex, idx)}
-                            onDragEnd={handleDragEnd}
-                            className={`flex items-center justify-between gap-2 py-1.5 transition-colors ${
-                              isEditing
-                                ? `px-2 rounded-lg border ${
-                                    isBeingDragged
-                                      ? 'opacity-40 bg-slate-100 dark:bg-slate-800 border-dashed border-emerald-500'
-                                      : isDragOver
-                                      ? 'bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-500 ring-2 ring-emerald-500/20'
-                                      : 'bg-slate-50/80 dark:bg-slate-800/50 border-slate-200/70 dark:border-slate-700/70'
-                                  }`
-                                : `px-1.5 first:rounded-t-lg last:rounded-b-lg ${
-                                    isCompleted
-                                      ? 'bg-emerald-50/40 dark:bg-emerald-950/20'
-                                      : ''
-                                  }`
-                            }`}
-                          >
-                            <div className="flex items-center gap-2 min-w-0 flex-1">
-                              {/* Drag Handle in Edit Mode */}
-                              {isEditing && (
-                                <span
-                                  className="cursor-grab active:cursor-grabbing text-slate-400 hover:text-slate-600 dark:text-slate-500 dark:hover:text-slate-300"
-                                  title="Drag to reorder"
-                                >
-                                  <GripVertical className="w-3.5 h-3.5" />
-                                </span>
-                              )}
+                          if (block.type === 'single') {
+                            const ex = block.exercise
+                            const isCompleted = ex.status === 'completed' || Boolean(ex.logged_at)
+                            const restBadge = formatRestSeconds(ex.rest_seconds)
 
-                              {/* Read-Only Status Indicator (Normal Mode) or Status Dot (Edit Mode) */}
-                              {!isEditing ? (
-                                isCompleted ? (
-                                  <CheckCircle2
-                                    className="w-4 h-4 text-emerald-600 dark:text-emerald-400 fill-emerald-100 dark:fill-emerald-950/80 flex-shrink-0"
-                                    aria-label="Completed"
-                                  />
-                                ) : (
-                                  <Circle
-                                    className="w-4 h-4 text-slate-300 dark:text-slate-600 flex-shrink-0"
-                                    aria-label="Not yet logged"
-                                  />
-                                )
-                              ) : (
-                                <div
-                                  className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
-                                    isCompleted ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'
-                                  }`}
-                                />
-                              )}
-
-                              {/* Subtle Tabular Order Index */}
-                              <span
-                                className={`w-4 text-right font-mono text-[11px] tabular-nums flex-shrink-0 ${
-                                  isCompleted
-                                    ? 'text-emerald-600/80 dark:text-emerald-400/80'
-                                    : 'text-slate-400 dark:text-slate-500'
-                                }`}
-                                title={`Exercise #${idx + 1}`}
-                              >
-                                {idx + 1}.
-                              </span>
-
-                              <span
-                                className={`text-[13px] font-medium truncate ${
-                                  isCompleted
-                                    ? 'text-slate-900 dark:text-slate-100'
-                                    : 'text-slate-700 dark:text-slate-300'
+                            return (
+                              <div
+                                key={ex.id}
+                                draggable={isEditing}
+                                onDragStart={(e) => handleBlockDragStart(e, dayIndex, bIdx)}
+                                onDragOver={(e) => handleBlockDragOver(e, dayIndex, bIdx)}
+                                onDrop={(e) => handleBlockDrop(e, dayIndex, bIdx)}
+                                onDragEnd={handleBlockDragEnd}
+                                className={`transition-colors ${
+                                  isEditing
+                                    ? `px-2 py-2 rounded-xl border space-y-1.5 ${
+                                        isBeingDragged
+                                          ? 'opacity-40 bg-slate-100 dark:bg-slate-800 border-dashed border-emerald-500'
+                                          : isDragOver
+                                          ? 'bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-500 ring-2 ring-emerald-500/20'
+                                          : 'bg-slate-50/80 dark:bg-slate-800/50 border-slate-200/70 dark:border-slate-700/70'
+                                      }`
+                                    : `flex items-center justify-between gap-2 py-1.5 px-1.5 rounded-lg border border-transparent ${
+                                        isCompleted
+                                          ? 'bg-emerald-50/40 dark:bg-emerald-950/20'
+                                          : ''
+                                      }`
                                 }`}
                               >
-                                {ex.exercise_name}
-                              </span>
-                            </div>
+                                <div className="flex items-center justify-between gap-2 w-full">
+                                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                                    {isEditing && (
+                                      <span
+                                        className="cursor-grab active:cursor-grabbing text-slate-400 hover:text-slate-600 dark:text-slate-500 dark:hover:text-slate-300"
+                                        title="Drag to reorder"
+                                      >
+                                        <GripVertical className="w-3.5 h-3.5" />
+                                      </span>
+                                    )}
 
-                            <div className="flex items-center gap-1.5 flex-shrink-0">
-                              <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                                {ex.target_sets}×{ex.target_reps}
-                                {ex.target_weight_kg ? ` · ${ex.target_weight_kg}kg` : ''}
-                              </span>
+                                    {!isEditing ? (
+                                      isCompleted ? (
+                                        <CheckCircle2
+                                          className="w-4 h-4 text-emerald-600 dark:text-emerald-400 fill-emerald-100 dark:fill-emerald-950/80 flex-shrink-0"
+                                          aria-label="Completed"
+                                        />
+                                      ) : (
+                                        <Circle
+                                          className="w-4 h-4 text-slate-300 dark:text-slate-600 flex-shrink-0"
+                                          aria-label="Not yet logged"
+                                        />
+                                      )
+                                    ) : (
+                                      <div
+                                        className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${
+                                          isCompleted
+                                            ? 'bg-emerald-500'
+                                            : 'bg-slate-300 dark:bg-slate-600'
+                                        }`}
+                                      />
+                                    )}
 
-                              {/* Reorder Up / Down & Remove buttons in Edit Mode */}
-                              {isEditing && (
-                                <div className="flex items-center gap-0.5 ml-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleMoveExercise(dayIndex, idx, idx - 1)}
-                                    disabled={idx === 0}
-                                    title="Move exercise up"
-                                    className={`p-1 rounded-lg transition-colors ${
-                                      idx === 0
-                                        ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
-                                        : 'text-slate-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
-                                    }`}
-                                  >
-                                    <ChevronUp className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleMoveExercise(dayIndex, idx, idx + 1)}
-                                    disabled={idx === dayData.exercises.length - 1}
-                                    title="Move exercise down"
-                                    className={`p-1 rounded-lg transition-colors ${
-                                      idx === dayData.exercises.length - 1
-                                        ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
-                                        : 'text-slate-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
-                                    }`}
-                                  >
-                                    <ChevronDown className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleRemoveExercise(ex.id)}
-                                    title="Remove exercise from session"
-                                    className="p-1 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors ml-0.5"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
+                                    <span
+                                      className={`w-4 text-right font-mono text-[11px] tabular-nums flex-shrink-0 ${
+                                        isCompleted
+                                          ? 'text-emerald-600/80 dark:text-emerald-400/80'
+                                          : 'text-slate-400 dark:text-slate-500'
+                                      }`}
+                                      title={`Exercise #${block.slotNumber}`}
+                                    >
+                                      {block.slotNumber}.
+                                    </span>
+
+                                    <span
+                                      className={`text-[13px] font-medium truncate ${
+                                        isCompleted
+                                          ? 'text-slate-900 dark:text-slate-100'
+                                          : 'text-slate-700 dark:text-slate-300'
+                                      }`}
+                                    >
+                                      {ex.exercise_name}
+                                    </span>
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5 flex-shrink-0">
+                                    <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                                      {ex.target_sets}×{ex.target_reps}
+                                      {ex.target_weight_kg ? ` · ${ex.target_weight_kg}kg` : ''}
+                                      {!isEditing && restBadge ? ` · ${restBadge}` : ''}
+                                    </span>
+
+                                    {isEditing && (
+                                      <div className="flex items-center gap-0.5 ml-1">
+                                        {bIdx < dayBlocks.length - 1 && (
+                                          <button
+                                            type="button"
+                                            onClick={() => handleLinkBlockWithNext(dayIndex, bIdx)}
+                                            title="Group into superset with next exercise"
+                                            className="p-1 rounded-lg text-indigo-500 hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors"
+                                          >
+                                            <Link2 className="w-3.5 h-3.5" />
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => handleMoveBlock(dayIndex, bIdx, bIdx - 1)}
+                                          disabled={bIdx === 0}
+                                          title="Move up"
+                                          className={`p-1 rounded-lg transition-colors ${
+                                            bIdx === 0
+                                              ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
+                                              : 'text-slate-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                                          }`}
+                                        >
+                                          <ChevronUp className="w-3.5 h-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleMoveBlock(dayIndex, bIdx, bIdx + 1)}
+                                          disabled={bIdx === dayBlocks.length - 1}
+                                          title="Move down"
+                                          className={`p-1 rounded-lg transition-colors ${
+                                            bIdx === dayBlocks.length - 1
+                                              ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
+                                              : 'text-slate-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                                          }`}
+                                        >
+                                          <ChevronDown className="w-3.5 h-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRemoveExercise(ex.id)}
+                                          title="Remove exercise from session"
+                                          className="p-1 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors ml-0.5"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
+
+                                {isEditing && (
+                                  <div className="flex items-center justify-end gap-1.5 pl-6 text-[11px]">
+                                    <Clock className="w-3 h-3 text-slate-400 dark:text-slate-500" />
+                                    <span className="text-slate-500 dark:text-slate-400 font-medium">
+                                      Rest:
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      step="5"
+                                      inputMode="numeric"
+                                      defaultValue={ex.rest_seconds ?? ''}
+                                      key={`${ex.id}-rest-${ex.rest_seconds ?? 'none'}`}
+                                      onBlur={(e) => {
+                                        const nextVal = parseRestSecondsInput(e.target.value)
+                                        if (nextVal !== (ex.rest_seconds ?? null)) {
+                                          handleUpdateRestSeconds(dayIndex, ex.id, nextVal)
+                                        }
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') e.currentTarget.blur()
+                                      }}
+                                      placeholder="opt"
+                                      aria-label={`${ex.exercise_name} rest seconds`}
+                                      className="w-12 px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-center font-mono text-[11px] font-bold text-slate-800 dark:text-white placeholder-slate-400 focus:border-emerald-500 outline-none"
+                                    />
+                                    <span className="text-slate-400 dark:text-slate-500">s</span>
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          }
+
+                          // Superset Block
+                          const firstLabel = block.exercises[0]?.subLabel
+                          const lastLabel = block.exercises[block.exercises.length - 1]?.subLabel
+                          const lastMember = block.exercises[block.exercises.length - 1]?.exercise
+                          const roundRestBadge = formatRestSeconds(lastMember?.rest_seconds)
+
+                          return (
+                            <div
+                              key={block.groupId}
+                              draggable={isEditing}
+                              onDragStart={(e) => handleBlockDragStart(e, dayIndex, bIdx)}
+                              onDragOver={(e) => handleBlockDragOver(e, dayIndex, bIdx)}
+                              onDrop={(e) => handleBlockDrop(e, dayIndex, bIdx)}
+                              onDragEnd={handleBlockDragEnd}
+                              className={`rounded-2xl border border-l-4 p-2 transition-all ${
+                                isBeingDragged
+                                  ? 'opacity-40 bg-indigo-50/50 dark:bg-indigo-950/30 border-dashed border-indigo-500'
+                                  : isDragOver
+                                  ? 'bg-indigo-50/80 dark:bg-indigo-950/40 border-indigo-500 ring-2 ring-indigo-500/20 border-l-indigo-500'
+                                  : 'bg-indigo-50/35 dark:bg-indigo-950/20 border-indigo-200/80 dark:border-indigo-800/70 border-l-indigo-500 dark:border-l-indigo-400'
+                              }`}
+                            >
+                              {/* Superset Header */}
+                              <div className="flex items-center justify-between gap-2 pb-1.5 mb-1 border-b border-indigo-200/60 dark:border-indigo-800/50">
+                                <div className="flex items-center gap-1.5">
+                                  {isEditing && (
+                                    <span
+                                      className="cursor-grab active:cursor-grabbing text-indigo-400 hover:text-indigo-600 dark:text-indigo-400"
+                                      title="Drag entire superset"
+                                    >
+                                      <GripVertical className="w-3.5 h-3.5" />
+                                    </span>
+                                  )}
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700">
+                                    <Link2 className="w-2.5 h-2.5" />
+                                    Superset {firstLabel}–{lastLabel}
+                                  </span>
+                                </div>
+
+                                {isEditing && (
+                                  <div className="flex items-center gap-0.5">
+                                    {bIdx < dayBlocks.length - 1 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleLinkBlockWithNext(dayIndex, bIdx)}
+                                        title="Add next exercise to this superset"
+                                        className="px-1.5 py-0.5 rounded-md text-[10px] font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors"
+                                      >
+                                        + Next
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleMoveBlock(dayIndex, bIdx, bIdx - 1)}
+                                      disabled={bIdx === 0}
+                                      title="Move superset up"
+                                      className={`p-1 rounded-md transition-colors ${
+                                        bIdx === 0
+                                          ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
+                                          : 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-900/50'
+                                      }`}
+                                    >
+                                      <ChevronUp className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleMoveBlock(dayIndex, bIdx, bIdx + 1)}
+                                      disabled={bIdx === dayBlocks.length - 1}
+                                      title="Move superset down"
+                                      className={`p-1 rounded-md transition-colors ${
+                                        bIdx === dayBlocks.length - 1
+                                          ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
+                                          : 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-900/50'
+                                      }`}
+                                    >
+                                      <ChevronDown className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUngroupSuperset(dayIndex, block.groupId)}
+                                      title="Ungroup entire superset"
+                                      className="p-1 rounded-md text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 transition-colors"
+                                    >
+                                      <Unlink className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Superset Members */}
+                              <div>
+                                {block.exercises.map((member, mIdx) => {
+                                  const ex = member.exercise
+                                  const isCompleted = ex.status === 'completed' || Boolean(ex.logged_at)
+                                  return (
+                                    <div key={ex.id}>
+                                      <div
+                                        className={`flex items-center justify-between gap-2 py-1.5 px-1.5 rounded-lg ${
+                                          isEditing
+                                            ? 'bg-white/90 dark:bg-slate-900/80 border border-indigo-100 dark:border-indigo-900/60'
+                                            : isCompleted
+                                            ? 'bg-emerald-50/50 dark:bg-emerald-950/25'
+                                            : ''
+                                        }`}
+                                      >
+                                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                          {!isEditing &&
+                                            (isCompleted ? (
+                                              <CheckCircle2
+                                                className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 fill-emerald-100 dark:fill-emerald-950/80 flex-shrink-0"
+                                                aria-label="Completed"
+                                              />
+                                            ) : (
+                                              <Circle
+                                                className="w-3.5 h-3.5 text-indigo-300 dark:text-indigo-700 flex-shrink-0"
+                                                aria-label="Not yet logged"
+                                              />
+                                            ))}
+
+                                          <span className="px-1.5 py-0.5 rounded bg-indigo-100/90 dark:bg-indigo-950/90 text-indigo-700 dark:text-indigo-300 font-mono text-[10px] font-bold flex-shrink-0">
+                                            {member.subLabel}
+                                          </span>
+
+                                          <span
+                                            className={`text-[13px] font-medium truncate ${
+                                              isCompleted
+                                                ? 'text-slate-900 dark:text-slate-100'
+                                                : 'text-slate-700 dark:text-slate-300'
+                                            }`}
+                                          >
+                                            {ex.exercise_name}
+                                          </span>
+                                        </div>
+
+                                        <div className="flex items-center gap-1 flex-shrink-0">
+                                          <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                                            {ex.target_sets}×{ex.target_reps}
+                                            {ex.target_weight_kg ? ` · ${ex.target_weight_kg}kg` : ''}
+                                          </span>
+
+                                          {isEditing && (
+                                            <div className="flex items-center gap-0.5 ml-0.5">
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  handleMoveSupersetMember(
+                                                    dayIndex,
+                                                    block.groupId,
+                                                    mIdx,
+                                                    mIdx - 1
+                                                  )
+                                                }
+                                                disabled={mIdx === 0}
+                                                title="Move up inside superset"
+                                                className={`p-0.5 rounded transition-colors ${
+                                                  mIdx === 0
+                                                    ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
+                                                    : 'text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400'
+                                                }`}
+                                              >
+                                                <ChevronUp className="w-3 h-3" />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  handleMoveSupersetMember(
+                                                    dayIndex,
+                                                    block.groupId,
+                                                    mIdx,
+                                                    mIdx + 1
+                                                  )
+                                                }
+                                                disabled={mIdx === block.exercises.length - 1}
+                                                title="Move down inside superset"
+                                                className={`p-0.5 rounded transition-colors ${
+                                                  mIdx === block.exercises.length - 1
+                                                    ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
+                                                    : 'text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400'
+                                                }`}
+                                              >
+                                                <ChevronDown className="w-3 h-3" />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handleUnlinkExercise(dayIndex, ex.id)}
+                                                title="Remove from superset"
+                                                className="p-0.5 rounded text-slate-400 hover:text-amber-600 dark:hover:text-amber-400"
+                                              >
+                                                <Unlink className="w-3 h-3" />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() => handleRemoveExercise(ex.id)}
+                                                title="Delete exercise"
+                                                className="p-0.5 rounded text-slate-400 hover:text-rose-600 dark:hover:text-rose-400"
+                                              >
+                                                <Trash2 className="w-3 h-3" />
+                                              </button>
+                                            </div>
+                                          )}
+                                        </div>
+                                      </div>
+
+                                      {mIdx < block.exercises.length - 1 && (
+                                        <SupersetConnector
+                                          compact
+                                          editable={isEditing}
+                                          restSeconds={ex.rest_seconds}
+                                          onChangeRest={(secs) =>
+                                            handleUpdateRestSeconds(dayIndex, ex.id, secs)
+                                          }
+                                        />
+                                      )}
+                                    </div>
+                                  )
+                                })}
+                              </div>
+
+                              {/* Optional Round-End Rest (last member's rest_seconds) */}
+                              {isEditing && lastMember ? (
+                                <div className="mt-1.5 pt-1.5 border-t border-indigo-200/50 dark:border-indigo-800/40 flex items-center justify-end gap-1.5 text-[11px]">
+                                  <Clock className="w-3 h-3 text-indigo-400" />
+                                  <span className="text-indigo-700 dark:text-indigo-300 font-medium">
+                                    Rest after round:
+                                  </span>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="5"
+                                    inputMode="numeric"
+                                    defaultValue={lastMember.rest_seconds ?? ''}
+                                    key={`${lastMember.id}-roundrest-${lastMember.rest_seconds ?? 'none'}`}
+                                    onBlur={(e) => {
+                                      const nextVal = parseRestSecondsInput(e.target.value)
+                                      if (nextVal !== (lastMember.rest_seconds ?? null)) {
+                                        handleUpdateRestSeconds(dayIndex, lastMember.id, nextVal)
+                                      }
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') e.currentTarget.blur()
+                                    }}
+                                    placeholder="opt"
+                                    aria-label="Rest between superset rounds (seconds)"
+                                    className="w-12 px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-indigo-200 dark:border-slate-700 text-center font-mono text-[11px] font-bold text-slate-800 dark:text-white placeholder-slate-400 focus:border-indigo-500 outline-none"
+                                  />
+                                  <span className="text-slate-400 dark:text-slate-500">s</span>
+                                </div>
+                              ) : (
+                                roundRestBadge && (
+                                  <div className="mt-1.5 pt-1 border-t border-indigo-200/50 dark:border-indigo-800/40 flex items-center justify-center gap-1 text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+                                    <Clock className="w-2.5 h-2.5" />
+                                    {lastMember?.rest_seconds === 0
+                                      ? 'No rest between rounds'
+                                      : `${roundRestBadge} rest between rounds`}
+                                  </div>
+                                )
                               )}
                             </div>
-                          </div>
-                        )
-                      })
+                          )
+                        })
+                      })()
                     )}
                   </div>
                 </div>
@@ -843,8 +1228,8 @@ export function Dashboard() {
                 />
               </div>
 
-              {/* Target Sets, Reps, Weight */}
-              <div className="grid grid-cols-3 gap-3">
+              {/* Target Sets, Reps, Weight, Rest */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
                     Sets
@@ -884,6 +1269,22 @@ export function Dashboard() {
                     value={modalWeight}
                     onChange={(e) => setModalWeight(parseFloat(e.target.value) || 0)}
                     className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-mono font-bold text-center text-emerald-700 dark:text-emerald-400 focus:border-emerald-500 outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 uppercase mb-1">
+                    Rest (s)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="5"
+                    inputMode="numeric"
+                    value={modalRestSeconds}
+                    onChange={(e) => setModalRestSeconds(e.target.value)}
+                    placeholder="Optional"
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm font-mono font-bold text-center text-slate-900 dark:text-white placeholder-slate-400 focus:border-emerald-500 outline-none"
                   />
                 </div>
               </div>

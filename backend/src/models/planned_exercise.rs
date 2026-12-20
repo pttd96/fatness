@@ -20,6 +20,8 @@ pub struct PlannedExercise {
     pub status: String,
     pub created_by: Option<String>,
     pub updated_by: Option<String>,
+    pub superset_group: Option<String>,
+    pub rest_seconds: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
@@ -39,6 +41,8 @@ pub struct PlannedExerciseWithDetails {
     pub status: String,
     pub created_by: Option<String>,
     pub updated_by: Option<String>,
+    pub superset_group: Option<String>,
+    pub rest_seconds: Option<i32>,
     pub exercise_name: String,
     pub muscle_group: String,
     pub youtube_url: Option<String>,

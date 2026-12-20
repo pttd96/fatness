@@ -6,14 +6,21 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Dumbbell,
   Info,
+  Link2,
   Plus,
   Send,
   X,
   Youtube,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import { SupersetConnector } from '../components/SupersetConnector'
+import {
+  buildDayBlocks,
+  formatRestSeconds,
+} from '../lib/supersets'
 import {
   buildInitialSetRows,
   formatSetLog,
@@ -96,6 +103,7 @@ export function Workout() {
   const dayExercises = (plan?.exercises.filter((ex) => ex.day_index === currentDayNum) || [])
     .slice()
     .sort((a, b) => (a.exercise_order || 0) - (b.exercise_order || 0))
+  const dayBlocks = buildDayBlocks(dayExercises)
   const dayLabel = dayExercises[0]?.day_label || `Day ${currentDayNum}`
   const doneCount = dayExercises.filter((ex) => Boolean(doneMap[ex.id])).length
 
@@ -174,6 +182,20 @@ export function Workout() {
 
   const handleToggleDone = (exerciseId: string) => {
     setDoneMap((prev) => ({ ...prev, [exerciseId]: !prev[exerciseId] }))
+    setIsDirty(true)
+    setSubmitSuccess(false)
+    setSubmitError(null)
+  }
+
+  const handleToggleSupersetDone = (exerciseIds: string[]) => {
+    setDoneMap((prev) => {
+      const allDone = exerciseIds.every((id) => Boolean(prev[id]))
+      const next = { ...prev }
+      exerciseIds.forEach((id) => {
+        next[id] = !allDone
+      })
+      return next
+    })
     setIsDirty(true)
     setSubmitSuccess(false)
     setSubmitError(null)
@@ -324,186 +346,283 @@ export function Workout() {
             No exercises scheduled for this day.
           </div>
         ) : (
-          dayExercises.map((exercise, idx) => {
-            const isDone = Boolean(doneMap[exercise.id])
-            const rows = getRowsForExercise(exercise)
-            const defaultReps = resolveDefaultReps(exercise.target_reps)
-            const defaultWeight = resolveDefaultWeight(exercise.target_weight_kg)
-            const weightPlaceholder = normalizeNumberToken(defaultWeight)
-            const repsPlaceholder = String(defaultReps)
-            const serializedPreview = formatSetLog(rows, {
-              targetSets: exercise.target_sets,
-              targetReps: exercise.target_reps,
-              targetWeightKg: exercise.target_weight_kg,
-            })
+          dayBlocks.map((block) => {
+            const renderExerciseCard = (
+              exercise: PlannedExerciseWithDetails,
+              orderLabel: string,
+              isInSuperset: boolean
+            ) => {
+              const isDone = Boolean(doneMap[exercise.id])
+              const rows = getRowsForExercise(exercise)
+              const defaultReps = resolveDefaultReps(exercise.target_reps)
+              const defaultWeight = resolveDefaultWeight(exercise.target_weight_kg)
+              const weightPlaceholder = normalizeNumberToken(defaultWeight)
+              const repsPlaceholder = String(defaultReps)
+              const serializedPreview = formatSetLog(rows, {
+                targetSets: exercise.target_sets,
+                targetReps: exercise.target_reps,
+                targetWeightKg: exercise.target_weight_kg,
+              })
+              const soloRestLabel = !isInSuperset ? formatRestSeconds(exercise.rest_seconds) : null
 
-            return (
-              <div
-                key={exercise.id}
-                className={`rounded-2xl border transition-all px-4 py-3 shadow-2xs ${
-                  isDone
-                    ? 'bg-emerald-50/35 dark:bg-emerald-950/15 border-emerald-300/90 dark:border-emerald-800/80'
-                    : 'bg-white dark:bg-slate-900 border-slate-200/90 dark:border-slate-800'
-                }`}
-              >
-                {/* Row 1: Index, Name, Muscle, Inline Targets, Form Link, Local Done Toggle */}
-                <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span
-                      className={`w-5 text-center font-mono text-xs font-bold flex-shrink-0 ${
-                        isDone
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-slate-400 dark:text-slate-500'
-                      }`}
-                    >
-                      {idx + 1}
-                    </span>
-                    <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-                      {exercise.exercise_name}
-                    </h2>
-                    <span className="px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wider font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 flex-shrink-0">
-                      {exercise.muscle_group}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-2 pl-7 sm:pl-0 flex-shrink-0">
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/70 font-mono text-xs tabular-nums">
-                      <span className="font-bold text-slate-800 dark:text-slate-100">
-                        {exercise.target_sets || '—'}×{exercise.target_reps || '—'}
+              return (
+                <div
+                  key={exercise.id}
+                  className={`rounded-2xl border transition-all px-4 py-3 shadow-2xs ${
+                    isDone
+                      ? 'bg-emerald-50/35 dark:bg-emerald-950/15 border-emerald-300/90 dark:border-emerald-800/80'
+                      : 'bg-white dark:bg-slate-900 border-slate-200/90 dark:border-slate-800'
+                  }`}
+                >
+                  {/* Row 1: Index, Name, Muscle, Inline Targets, Rest Badge, Form Link, Local Done Toggle */}
+                  <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`min-w-[1.5rem] text-center font-mono text-xs font-bold flex-shrink-0 ${
+                          isInSuperset
+                            ? isDone
+                              ? 'px-1.5 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300'
+                              : 'px-1.5 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950/80 text-indigo-700 dark:text-indigo-300'
+                            : isDone
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-slate-400 dark:text-slate-500'
+                        }`}
+                      >
+                        {orderLabel}
                       </span>
-                      <span className="text-slate-300 dark:text-slate-600">·</span>
-                      <span className="font-bold text-emerald-700 dark:text-emerald-400">
-                        {exercise.target_weight_kg ? `${exercise.target_weight_kg} kg` : 'BW'}
+                      <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                        {exercise.exercise_name}
+                      </h2>
+                      <span className="px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wider font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 flex-shrink-0">
+                        {exercise.muscle_group}
                       </span>
                     </div>
 
-                    {exercise.youtube_url && (
-                      <a
-                        href={exercise.youtube_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        title="Watch Form Tutorial"
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/60 text-red-700 dark:text-red-300 border border-red-200/80 dark:border-red-800/80 transition-colors"
-                      >
-                        <Youtube className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
-                        <span className="hidden sm:inline">Form</span>
-                      </a>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => handleToggleDone(exercise.id)}
-                      title={isDone ? 'Click to unmark Done (local until Submit)' : 'Mark exercise as Done (local until Submit)'}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
-                        isDone
-                          ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-2xs'
-                          : 'bg-slate-100 hover:bg-emerald-50 dark:bg-slate-800 dark:hover:bg-emerald-950/60 text-slate-700 hover:text-emerald-700 dark:text-slate-300 dark:hover:text-emerald-300 border border-slate-200 dark:border-slate-700 hover:border-emerald-300 dark:hover:border-emerald-800'
-                      }`}
-                    >
-                      <Check className="w-3.5 h-3.5 stroke-[3]" />
-                      {isDone ? 'Done' : 'Mark Done'}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Optional Coaching Cue */}
-                {exercise.coaching_notes && (
-                  <p className="mt-1.5 pl-7 text-xs text-slate-500 dark:text-slate-400 italic flex items-start gap-1.5">
-                    <Info className="w-3.5 h-3.5 mt-0.5 flex-shrink-0 text-slate-400 dark:text-slate-500" />
-                    <span className="line-clamp-2">{exercise.coaching_notes}</span>
-                  </p>
-                )}
-
-                {/* Per-Set Weight & Reps Table (Always Visible, Compact) */}
-                <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 pl-0 sm:pl-7 space-y-1.5">
-                  {rows.map((row, rowIdx) => (
-                    <div
-                      key={rowIdx}
-                      className="flex items-center gap-2 text-xs"
-                    >
-                      <span className="w-11 font-mono text-[11px] font-semibold text-slate-400 dark:text-slate-500 tabular-nums flex-shrink-0">
-                        Set {rowIdx + 1}
-                      </span>
-
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="number"
-                          inputMode="decimal"
-                          step="any"
-                          min="0"
-                          aria-label={`${exercise.exercise_name} Set ${rowIdx + 1} weight (kg)`}
-                          value={row.weightKg}
-                          onChange={(e) =>
-                            handleSetFieldChange(exercise, rowIdx, 'weightKg', e.target.value)
-                          }
-                          placeholder={weightPlaceholder}
-                          className="w-20 px-2 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono text-xs text-center tabular-nums outline-none transition-all"
-                        />
-                        <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
-                          kg
+                    <div className="flex flex-wrap items-center gap-2 pl-7 sm:pl-0 flex-shrink-0">
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/70 font-mono text-xs tabular-nums">
+                        <span className="font-bold text-slate-800 dark:text-slate-100">
+                          {exercise.target_sets || '—'}×{exercise.target_reps || '—'}
+                        </span>
+                        <span className="text-slate-300 dark:text-slate-600">·</span>
+                        <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                          {exercise.target_weight_kg ? `${exercise.target_weight_kg} kg` : 'BW'}
                         </span>
                       </div>
 
-                      <span className="text-slate-300 dark:text-slate-600 font-bold">×</span>
-
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="number"
-                          inputMode="numeric"
-                          min="0"
-                          aria-label={`${exercise.exercise_name} Set ${rowIdx + 1} reps`}
-                          value={row.reps}
-                          onChange={(e) =>
-                            handleSetFieldChange(exercise, rowIdx, 'reps', e.target.value)
-                          }
-                          placeholder={repsPlaceholder}
-                          className="w-16 px-2 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono text-xs text-center tabular-nums outline-none transition-all"
-                        />
-                        <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
-                          reps
+                      {soloRestLabel && (
+                        <span
+                          title="Planned rest between sets"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700/80 whitespace-nowrap"
+                        >
+                          <Clock className="w-3 h-3 text-slate-400 dark:text-slate-500" />
+                          {exercise.rest_seconds === 0 ? 'No rest' : `${soloRestLabel} rest`}
                         </span>
-                      </div>
+                      )}
+
+                      {exercise.youtube_url && (
+                        <a
+                          href={exercise.youtube_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="Watch Form Tutorial"
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/60 text-red-700 dark:text-red-300 border border-red-200/80 dark:border-red-800/80 transition-colors"
+                        >
+                          <Youtube className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
+                          <span className="hidden sm:inline">Form</span>
+                        </a>
+                      )}
 
                       <button
                         type="button"
-                        onClick={() => handleRemoveSet(exercise, rowIdx)}
-                        disabled={rows.length <= 1}
+                        onClick={() => handleToggleDone(exercise.id)}
                         title={
-                          rows.length <= 1 ? 'At least 1 set is required' : `Remove Set ${rowIdx + 1}`
+                          isDone
+                            ? 'Click to unmark Done (local until Submit)'
+                            : 'Mark exercise as Done (local until Submit)'
                         }
-                        className={`ml-auto p-1 rounded-md transition-colors ${
-                          rows.length <= 1
-                            ? 'text-slate-200 dark:text-slate-700 cursor-not-allowed'
-                            : 'text-slate-400 hover:text-rose-600 dark:text-slate-500 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
+                          isDone
+                            ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-2xs'
+                            : 'bg-slate-100 hover:bg-emerald-50 dark:bg-slate-800 dark:hover:bg-emerald-950/60 text-slate-700 hover:text-emerald-700 dark:text-slate-300 dark:hover:text-emerald-300 border border-slate-200 dark:border-slate-700 hover:border-emerald-300 dark:hover:border-emerald-800'
                         }`}
                       >
-                        <X className="w-3.5 h-3.5" />
+                        <Check className="w-3.5 h-3.5 stroke-[3]" />
+                        {isDone ? 'Done' : 'Mark Done'}
                       </button>
                     </div>
-                  ))}
+                  </div>
 
-                  {/* Add Set + Compact Format Preview / Hint */}
-                  <div className="flex items-center justify-between pt-1">
-                    <button
-                      type="button"
-                      onClick={() => handleAddSet(exercise)}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors"
-                    >
-                      <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                      Add Set
-                    </button>
+                  {/* Optional Coaching Cue */}
+                  {exercise.coaching_notes && (
+                    <p className="mt-1.5 pl-7 text-xs text-slate-500 dark:text-slate-400 italic flex items-start gap-1.5">
+                      <Info className="w-3.5 h-3.5 mt-0.5 flex-shrink-0 text-slate-400 dark:text-slate-500" />
+                      <span className="line-clamp-2">{exercise.coaching_notes}</span>
+                    </p>
+                  )}
 
-                    <div className="flex items-center gap-2 text-[11px] text-slate-400 dark:text-slate-500">
-                      <span className="hidden sm:inline">Blank = as planned</span>
-                      <span
-                        className="font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400"
-                        title="Saved log value when marked Done"
+                  {/* Per-Set Weight & Reps Table (Always Visible, Compact) */}
+                  <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 pl-0 sm:pl-7 space-y-1.5">
+                    {rows.map((row, rowIdx) => (
+                      <div key={rowIdx} className="flex items-center gap-2 text-xs">
+                        <span className="w-11 font-mono text-[11px] font-semibold text-slate-400 dark:text-slate-500 tabular-nums flex-shrink-0">
+                          Set {rowIdx + 1}
+                        </span>
+
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            step="any"
+                            min="0"
+                            aria-label={`${exercise.exercise_name} Set ${rowIdx + 1} weight (kg)`}
+                            value={row.weightKg}
+                            onChange={(e) =>
+                              handleSetFieldChange(exercise, rowIdx, 'weightKg', e.target.value)
+                            }
+                            placeholder={weightPlaceholder}
+                            className="w-20 px-2 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono text-xs text-center tabular-nums outline-none transition-all"
+                          />
+                          <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
+                            kg
+                          </span>
+                        </div>
+
+                        <span className="text-slate-300 dark:text-slate-600 font-bold">×</span>
+
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            min="0"
+                            aria-label={`${exercise.exercise_name} Set ${rowIdx + 1} reps`}
+                            value={row.reps}
+                            onChange={(e) =>
+                              handleSetFieldChange(exercise, rowIdx, 'reps', e.target.value)
+                            }
+                            placeholder={repsPlaceholder}
+                            className="w-16 px-2 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono text-xs text-center tabular-nums outline-none transition-all"
+                          />
+                          <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
+                            reps
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveSet(exercise, rowIdx)}
+                          disabled={rows.length <= 1}
+                          title={
+                            rows.length <= 1
+                              ? 'At least 1 set is required'
+                              : `Remove Set ${rowIdx + 1}`
+                          }
+                          className={`ml-auto p-1 rounded-md transition-colors ${
+                            rows.length <= 1
+                              ? 'text-slate-200 dark:text-slate-700 cursor-not-allowed'
+                              : 'text-slate-400 hover:text-rose-600 dark:text-slate-500 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                          }`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+
+                    {/* Add Set + Compact Format Preview / Hint */}
+                    <div className="flex items-center justify-between pt-1">
+                      <button
+                        type="button"
+                        onClick={() => handleAddSet(exercise)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-colors"
                       >
-                        {serializedPreview}
-                      </span>
+                        <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                        Add Set
+                      </button>
+
+                      <div className="flex items-center gap-2 text-[11px] text-slate-400 dark:text-slate-500">
+                        <span className="hidden sm:inline">Blank = as planned</span>
+                        <span
+                          className="font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400"
+                          title="Saved log value when marked Done"
+                        >
+                          {serializedPreview}
+                        </span>
+                      </div>
                     </div>
                   </div>
                 </div>
+              )
+            }
+
+            if (block.type === 'single') {
+              return renderExerciseCard(block.exercise, String(block.slotNumber), false)
+            }
+
+            const memberIds = block.exercises.map((m) => m.exercise.id)
+            const ssDoneCount = memberIds.filter((id) => Boolean(doneMap[id])).length
+            const allSsDone = ssDoneCount === memberIds.length
+            const firstLabel = block.exercises[0]?.subLabel
+            const lastLabel = block.exercises[block.exercises.length - 1]?.subLabel
+            const lastMemberRest = block.exercises[block.exercises.length - 1]?.exercise.rest_seconds
+            const roundRestLabel = formatRestSeconds(lastMemberRest)
+
+            return (
+              <div
+                key={block.groupId}
+                className={`rounded-3xl border-2 border-l-4 p-2.5 sm:p-3.5 transition-all ${
+                  allSsDone
+                    ? 'bg-emerald-50/25 dark:bg-emerald-950/10 border-emerald-300/80 dark:border-emerald-800/80 border-l-emerald-500 dark:border-l-emerald-400'
+                    : 'bg-indigo-50/35 dark:bg-indigo-950/15 border-indigo-200/90 dark:border-indigo-800/80 border-l-indigo-500 dark:border-l-indigo-400'
+                }`}
+              >
+                {/* Superset Header Strip */}
+                <div className="flex flex-wrap items-center justify-between gap-2 px-1 pb-2.5">
+                  <div className="flex items-center gap-2">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold uppercase tracking-wider bg-indigo-100 dark:bg-indigo-950/90 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700">
+                      <Link2 className="w-3 h-3" />
+                      Superset {firstLabel}–{lastLabel}
+                    </span>
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      {ssDoneCount}/{memberIds.length} done
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSupersetDone(memberIds)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
+                      allSsDone
+                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-2xs'
+                        : 'bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700'
+                    }`}
+                  >
+                    <Check className="w-3.5 h-3.5 stroke-[3]" />
+                    {allSsDone ? 'Superset Done' : 'Mark Superset Done'}
+                  </button>
+                </div>
+
+                {/* Member Exercise Cards with Visual Connectors */}
+                <div>
+                  {block.exercises.map((member, mIdx) => (
+                    <div key={member.exercise.id}>
+                      {renderExerciseCard(member.exercise, member.subLabel, true)}
+                      {mIdx < block.exercises.length - 1 && (
+                        <SupersetConnector restSeconds={member.exercise.rest_seconds} />
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                {/* Optional Rest Between Rounds */}
+                {roundRestLabel && (
+                  <div className="mt-2.5 flex items-center justify-center">
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-semibold bg-white/90 dark:bg-slate-900/90 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/80">
+                      <Clock className="w-3 h-3 text-indigo-500 dark:text-indigo-400" />
+                      {lastMemberRest === 0
+                        ? 'No rest between rounds'
+                        : `${roundRestLabel} rest between rounds`}
+                    </span>
+                  </div>
+                )}
               </div>
             )
           })

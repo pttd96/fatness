@@ -4,16 +4,34 @@ import {
   AlertTriangle,
   Calendar,
   Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
   Dumbbell,
   Layers,
+  Link2,
   Plus,
   Search,
   Trash2,
+  Unlink,
   Users,
   Wand2,
 } from 'lucide-react'
 import { api } from '../lib/api'
 import { ExerciseCombobox } from '../components/ExerciseCombobox'
+import { SupersetConnector } from '../components/SupersetConnector'
+import {
+  buildDayBlocks,
+  linkBlockWithNext,
+  moveDayBlock,
+  moveMemberInSuperset,
+  normalizeDayOrder,
+  parseRestSecondsInput,
+  ungroupSuperset,
+  unlinkExercise,
+  updateExerciseRestSeconds,
+  type SupersetExerciseLike,
+} from '../lib/supersets'
 import { MOCK_EXERCISES } from '../lib/mockData'
 import type {
   ClientLookupResponse,
@@ -23,19 +41,45 @@ import type {
 } from '../types'
 import { useAuth } from '../hooks/useAuth'
 
+interface BuilderExercise {
+  tempId: string
+  exerciseId: string
+  exerciseName: string
+  muscleGroup?: string
+  targetSets: number
+  targetReps: string
+  targetWeightKg: number
+  coachingNotes: string
+  supersetGroup?: string | null
+  restSeconds?: number | null
+}
+
 interface BuilderDay {
   dayIndex: number
   dayLabel: string
-  exercises: {
-    tempId: string
-    exerciseId: string
-    exerciseName: string
-    muscleGroup?: string
-    targetSets: number
-    targetReps: string
-    targetWeightKg: number
-    coachingNotes: string
-  }[]
+  exercises: BuilderExercise[]
+}
+
+interface BuilderSupersetAdapter extends SupersetExerciseLike {
+  raw: BuilderExercise
+}
+
+function toSupersetAdapters(exercises: BuilderExercise[]): BuilderSupersetAdapter[] {
+  return exercises.map((ex, idx) => ({
+    id: ex.tempId,
+    exercise_order: idx + 1,
+    superset_group: ex.supersetGroup ?? null,
+    rest_seconds: ex.restSeconds ?? null,
+    raw: ex,
+  }))
+}
+
+function fromSupersetAdapters(adapters: BuilderSupersetAdapter[]): BuilderExercise[] {
+  return adapters.map((a) => ({
+    ...a.raw,
+    supersetGroup: a.superset_group ?? null,
+    restSeconds: a.rest_seconds ?? null,
+  }))
 }
 
 const SPLIT_TEMPLATES: Record<SplitType, BuilderDay[]> = {
@@ -461,6 +505,8 @@ export function PlanBuilder() {
               targetReps: '8-10',
               targetWeightKg: 50,
               coachingNotes: '',
+              supersetGroup: null,
+              restSeconds: null,
             },
           ],
         }
@@ -468,15 +514,62 @@ export function PlanBuilder() {
     )
   }
 
-  const handleRemoveExercise = (dayIndex: number, tempId: string) => {
+  const updateDayExercises = (
+    dayIndex: number,
+    transform: (adapters: BuilderSupersetAdapter[]) => BuilderSupersetAdapter[]
+  ) => {
     setDays((prev) =>
       prev.map((d) => {
         if (d.dayIndex !== dayIndex) return d
+        const nextAdapters = transform(toSupersetAdapters(d.exercises))
         return {
           ...d,
-          exercises: d.exercises.filter((ex) => ex.tempId !== tempId),
+          exercises: fromSupersetAdapters(nextAdapters),
         }
       })
+    )
+  }
+
+  const handleRemoveExercise = (dayIndex: number, tempId: string) => {
+    updateDayExercises(dayIndex, (adapters) =>
+      normalizeDayOrder(adapters.filter((a) => a.id !== tempId))
+    )
+  }
+
+  const handleLinkBlockWithNext = (dayIndex: number, blockIndex: number) => {
+    updateDayExercises(dayIndex, (adapters) => linkBlockWithNext(adapters, blockIndex))
+  }
+
+  const handleUnlinkExercise = (dayIndex: number, tempId: string) => {
+    updateDayExercises(dayIndex, (adapters) => unlinkExercise(adapters, tempId))
+  }
+
+  const handleUngroupSuperset = (dayIndex: number, groupId: string) => {
+    updateDayExercises(dayIndex, (adapters) => ungroupSuperset(adapters, groupId))
+  }
+
+  const handleMoveBlock = (dayIndex: number, fromBlockIdx: number, toBlockIdx: number) => {
+    updateDayExercises(dayIndex, (adapters) => moveDayBlock(adapters, fromBlockIdx, toBlockIdx))
+  }
+
+  const handleMoveSupersetMember = (
+    dayIndex: number,
+    groupId: string,
+    fromMemberIdx: number,
+    toMemberIdx: number
+  ) => {
+    updateDayExercises(dayIndex, (adapters) =>
+      moveMemberInSuperset(adapters, groupId, fromMemberIdx, toMemberIdx)
+    )
+  }
+
+  const handleUpdateRestSeconds = (
+    dayIndex: number,
+    tempId: string,
+    restSeconds: number | null
+  ) => {
+    updateDayExercises(dayIndex, (adapters) =>
+      updateExerciseRestSeconds(adapters, tempId, restSeconds)
     )
   }
 
@@ -539,7 +632,8 @@ export function PlanBuilder() {
       const formattedExercises: CreatePlannedExerciseInput[] = []
 
       days.forEach((day) => {
-        day.exercises.forEach((ex, orderIdx) => {
+        const normalized = fromSupersetAdapters(normalizeDayOrder(toSupersetAdapters(day.exercises)))
+        normalized.forEach((ex, orderIdx) => {
           formattedExercises.push({
             exercise_id: ex.exerciseId,
             day_label: day.dayLabel,
@@ -549,6 +643,8 @@ export function PlanBuilder() {
             target_reps: ex.targetReps,
             target_weight_kg: ex.targetWeightKg,
             coaching_notes: ex.coachingNotes,
+            superset_group: ex.supersetGroup ?? null,
+            rest_seconds: ex.restSeconds ?? null,
           })
         })
       })
@@ -573,7 +669,8 @@ export function PlanBuilder() {
       const formattedExercises: CreatePlannedExerciseInput[] = []
 
       days.forEach((day) => {
-        day.exercises.forEach((ex, orderIdx) => {
+        const normalized = fromSupersetAdapters(normalizeDayOrder(toSupersetAdapters(day.exercises)))
+        normalized.forEach((ex, orderIdx) => {
           formattedExercises.push({
             exercise_id: ex.exerciseId,
             day_label: day.dayLabel,
@@ -583,6 +680,8 @@ export function PlanBuilder() {
             target_reps: ex.targetReps,
             target_weight_kg: ex.targetWeightKg,
             coaching_notes: ex.coachingNotes,
+            superset_group: ex.supersetGroup ?? null,
+            rest_seconds: ex.restSeconds ?? null,
           })
         })
       })
@@ -918,95 +1017,396 @@ export function PlanBuilder() {
                   No exercises added to this day yet. Click "Add Exercise" above.
                 </div>
               ) : (
-                day.exercises.map((ex, exIdx) => (
-                  <div
-                    key={ex.tempId}
-                    className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3"
-                  >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div className="flex items-center gap-2 flex-1 min-w-0">
-                        <span className="text-xs font-mono font-bold text-slate-400 dark:text-slate-500 w-5 flex-shrink-0">
-                          {exIdx + 1}.
-                        </span>
-                        <ExerciseCombobox
-                          exercises={exercisesList}
-                          selectedExerciseId={ex.exerciseId}
-                          selectedExerciseName={ex.exerciseName}
-                          placeholder={ex.exerciseName ? `e.g. ${ex.exerciseName}` : 'e.g. Bench Press'}
-                          onSelect={(chosen) =>
-                            handleSelectExercise(day.dayIndex, ex.tempId, chosen)
-                          }
-                          className="w-full sm:max-w-xs"
-                        />
+                (() => {
+                  const dayBlocks = buildDayBlocks(toSupersetAdapters(day.exercises))
+
+                  const renderExerciseRow = (
+                    ex: BuilderExercise,
+                    label: string,
+                    options: {
+                      isInSuperset: boolean
+                      blockIndex: number
+                      totalBlocks: number
+                      groupId?: string
+                      memberIndex?: number
+                      totalMembers?: number
+                    }
+                  ) => (
+                    <div
+                      key={ex.tempId}
+                      className={`p-4 rounded-2xl border space-y-3 ${
+                        options.isInSuperset
+                          ? 'bg-white dark:bg-slate-900 border-indigo-200/80 dark:border-indigo-900/70'
+                          : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                        <div className="flex items-center gap-2 flex-1 min-w-0">
+                          <span
+                            className={`text-xs font-mono font-bold flex-shrink-0 ${
+                              options.isInSuperset
+                                ? 'px-1.5 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950/90 text-indigo-700 dark:text-indigo-300'
+                                : 'text-slate-400 dark:text-slate-500 w-5'
+                            }`}
+                          >
+                            {label}
+                          </span>
+                          <ExerciseCombobox
+                            exercises={exercisesList}
+                            selectedExerciseId={ex.exerciseId}
+                            selectedExerciseName={ex.exerciseName}
+                            placeholder={ex.exerciseName ? `e.g. ${ex.exerciseName}` : 'e.g. Bench Press'}
+                            onSelect={(chosen) =>
+                              handleSelectExercise(day.dayIndex, ex.tempId, chosen)
+                            }
+                            className="w-full sm:max-w-xs"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <div className="flex items-center gap-1.5">
+                            <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                              Sets:
+                            </label>
+                            <input
+                              type="number"
+                              min="1"
+                              max="10"
+                              value={ex.targetSets}
+                              onChange={(e) =>
+                                handleUpdateExercise(
+                                  day.dayIndex,
+                                  ex.tempId,
+                                  'targetSets',
+                                  parseInt(e.target.value) || 3
+                                )
+                              }
+                              className="w-14 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-center text-slate-900 dark:text-white font-bold shadow-2xs"
+                            />
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                              Reps:
+                            </label>
+                            <input
+                              type="text"
+                              value={ex.targetReps}
+                              onChange={(e) =>
+                                handleUpdateExercise(day.dayIndex, ex.tempId, 'targetReps', e.target.value)
+                              }
+                              placeholder="8-10"
+                              className="w-20 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-center text-slate-900 dark:text-white font-bold shadow-2xs"
+                            />
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                              Kg:
+                            </label>
+                            <input
+                              type="number"
+                              step="2.5"
+                              value={ex.targetWeightKg}
+                              onChange={(e) =>
+                                handleUpdateExercise(
+                                  day.dayIndex,
+                                  ex.tempId,
+                                  'targetWeightKg',
+                                  parseFloat(e.target.value) || 0
+                                )
+                              }
+                              className="w-16 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-center text-emerald-700 dark:text-emerald-400 font-extrabold shadow-2xs"
+                            />
+                          </div>
+
+                          {!options.isInSuperset && (
+                            <div className="flex items-center gap-1.5">
+                              <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                                Rest(s):
+                              </label>
+                              <input
+                                type="number"
+                                min="0"
+                                step="5"
+                                inputMode="numeric"
+                                value={ex.restSeconds ?? ''}
+                                onChange={(e) =>
+                                  handleUpdateRestSeconds(
+                                    day.dayIndex,
+                                    ex.tempId,
+                                    parseRestSecondsInput(e.target.value)
+                                  )
+                                }
+                                placeholder="opt"
+                                className="w-16 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-center text-slate-900 dark:text-white placeholder-slate-400 font-bold shadow-2xs"
+                              />
+                            </div>
+                          )}
+
+                          {/* Action Buttons */}
+                          <div className="flex items-center gap-0.5 ml-auto lg:ml-0">
+                            {!options.isInSuperset ? (
+                              <>
+                                {options.blockIndex < options.totalBlocks - 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleLinkBlockWithNext(day.dayIndex, options.blockIndex)
+                                    }
+                                    title="Group into superset with next exercise"
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800 transition-colors mr-1"
+                                  >
+                                    <Link2 className="w-3 h-3" />
+                                    <span className="hidden sm:inline">Superset</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={options.blockIndex === 0}
+                                  onClick={() =>
+                                    handleMoveBlock(
+                                      day.dayIndex,
+                                      options.blockIndex,
+                                      options.blockIndex - 1
+                                    )
+                                  }
+                                  title="Move up"
+                                  className={`p-1 rounded-lg ${
+                                    options.blockIndex === 0
+                                      ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
+                                      : 'text-slate-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400'
+                                  }`}
+                                >
+                                  <ChevronUp className="w-4 h-4" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={options.blockIndex === options.totalBlocks - 1}
+                                  onClick={() =>
+                                    handleMoveBlock(
+                                      day.dayIndex,
+                                      options.blockIndex,
+                                      options.blockIndex + 1
+                                    )
+                                  }
+                                  title="Move down"
+                                  className={`p-1 rounded-lg ${
+                                    options.blockIndex === options.totalBlocks - 1
+                                      ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
+                                      : 'text-slate-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400'
+                                  }`}
+                                >
+                                  <ChevronDown className="w-4 h-4" />
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={(options.memberIndex ?? 0) === 0}
+                                  onClick={() =>
+                                    options.groupId &&
+                                    handleMoveSupersetMember(
+                                      day.dayIndex,
+                                      options.groupId,
+                                      options.memberIndex ?? 0,
+                                      (options.memberIndex ?? 0) - 1
+                                    )
+                                  }
+                                  title="Move up inside superset"
+                                  className={`p-1 rounded-lg ${
+                                    (options.memberIndex ?? 0) === 0
+                                      ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
+                                      : 'text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400'
+                                  }`}
+                                >
+                                  <ChevronUp className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={
+                                    (options.memberIndex ?? 0) === (options.totalMembers ?? 1) - 1
+                                  }
+                                  onClick={() =>
+                                    options.groupId &&
+                                    handleMoveSupersetMember(
+                                      day.dayIndex,
+                                      options.groupId,
+                                      options.memberIndex ?? 0,
+                                      (options.memberIndex ?? 0) + 1
+                                    )
+                                  }
+                                  title="Move down inside superset"
+                                  className={`p-1 rounded-lg ${
+                                    (options.memberIndex ?? 0) === (options.totalMembers ?? 1) - 1
+                                      ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
+                                      : 'text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400'
+                                  }`}
+                                >
+                                  <ChevronDown className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleUnlinkExercise(day.dayIndex, ex.tempId)}
+                                  title="Remove from superset"
+                                  className="p-1 rounded-lg text-slate-400 hover:text-amber-600 dark:hover:text-amber-400"
+                                >
+                                  <Unlink className="w-3.5 h-3.5" />
+                                </button>
+                              </>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveExercise(day.dayIndex, ex.tempId)}
+                              title="Remove exercise"
+                              className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 p-1 rounded-lg"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
                       </div>
 
-                      <div className="flex items-center gap-3">
-                        <div className="flex items-center gap-1.5">
-                          <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">Sets:</label>
-                          <input
-                            type="number"
-                            min="1"
-                            max="10"
-                            value={ex.targetSets}
-                            onChange={(e) =>
-                              handleUpdateExercise(day.dayIndex, ex.tempId, 'targetSets', parseInt(e.target.value) || 3)
-                            }
-                            className="w-14 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-center text-slate-900 dark:text-white font-bold shadow-2xs"
-                          />
-                        </div>
-
-                        <div className="flex items-center gap-1.5">
-                          <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">Reps:</label>
-                          <input
-                            type="text"
-                            value={ex.targetReps}
-                            onChange={(e) =>
-                              handleUpdateExercise(day.dayIndex, ex.tempId, 'targetReps', e.target.value)
-                            }
-                            placeholder="8-10"
-                            className="w-20 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-center text-slate-900 dark:text-white font-bold shadow-2xs"
-                          />
-                        </div>
-
-                        <div className="flex items-center gap-1.5">
-                          <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">Kg:</label>
-                          <input
-                            type="number"
-                            step="2.5"
-                            value={ex.targetWeightKg}
-                            onChange={(e) =>
-                              handleUpdateExercise(
-                                day.dayIndex,
-                                ex.tempId,
-                                'targetWeightKg',
-                                parseFloat(e.target.value) || 0
-                              )
-                            }
-                            className="w-16 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-center text-emerald-700 dark:text-emerald-400 font-extrabold shadow-2xs"
-                          />
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveExercise(day.dayIndex, ex.tempId)}
-                          className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 p-1 rounded-lg"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                      <input
+                        type="text"
+                        value={ex.coachingNotes}
+                        onChange={(e) =>
+                          handleUpdateExercise(day.dayIndex, ex.tempId, 'coachingNotes', e.target.value)
+                        }
+                        placeholder="Coaching notes / cues (e.g. 2 sec pause at chest, explode up)"
+                        className="w-full px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-700 dark:text-slate-300 placeholder-slate-400 focus:border-emerald-500 outline-none shadow-2xs"
+                      />
                     </div>
+                  )
 
-                    <input
-                      type="text"
-                      value={ex.coachingNotes}
-                      onChange={(e) =>
-                        handleUpdateExercise(day.dayIndex, ex.tempId, 'coachingNotes', e.target.value)
-                      }
-                      placeholder="Coaching notes / cues (e.g. 2 sec pause at chest, explode up)"
-                      className="w-full px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-700 dark:text-slate-300 placeholder-slate-400 focus:border-emerald-500 outline-none shadow-2xs"
-                    />
-                  </div>
-                ))
+                  return dayBlocks.map((block, bIdx) => {
+                    if (block.type === 'single') {
+                      return renderExerciseRow(block.exercise.raw, `${block.slotNumber}.`, {
+                        isInSuperset: false,
+                        blockIndex: bIdx,
+                        totalBlocks: dayBlocks.length,
+                      })
+                    }
+
+                    const firstLabel = block.exercises[0]?.subLabel
+                    const lastLabel = block.exercises[block.exercises.length - 1]?.subLabel
+                    const lastMember = block.exercises[block.exercises.length - 1]?.exercise.raw
+
+                    return (
+                      <div
+                        key={block.groupId}
+                        className="rounded-2xl border-2 border-l-4 border-indigo-200/90 dark:border-indigo-800/80 border-l-indigo-500 dark:border-l-indigo-400 bg-indigo-50/35 dark:bg-indigo-950/20 p-3 sm:p-4 space-y-2"
+                      >
+                        {/* Superset Header */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold uppercase tracking-wider bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700">
+                            <Link2 className="w-3 h-3" />
+                            Superset {firstLabel}–{lastLabel}
+                          </span>
+
+                          <div className="flex items-center gap-1.5">
+                            {bIdx < dayBlocks.length - 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleLinkBlockWithNext(day.dayIndex, bIdx)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-indigo-700 dark:text-indigo-300 bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-700 transition-colors"
+                              >
+                                <Plus className="w-3 h-3" /> Add Next
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={bIdx === 0}
+                              onClick={() => handleMoveBlock(day.dayIndex, bIdx, bIdx - 1)}
+                              title="Move superset up"
+                              className={`p-1 rounded-lg ${
+                                bIdx === 0
+                                  ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
+                                  : 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-900/50'
+                              }`}
+                            >
+                              <ChevronUp className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={bIdx === dayBlocks.length - 1}
+                              onClick={() => handleMoveBlock(day.dayIndex, bIdx, bIdx + 1)}
+                              title="Move superset down"
+                              className={`p-1 rounded-lg ${
+                                bIdx === dayBlocks.length - 1
+                                  ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
+                                  : 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-900/50'
+                              }`}
+                            >
+                              <ChevronDown className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleUngroupSuperset(day.dayIndex, block.groupId)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:text-amber-700 dark:hover:text-amber-300 bg-white dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-amber-950/40 border border-slate-200 dark:border-slate-700 transition-colors"
+                            >
+                              <Unlink className="w-3 h-3" /> Ungroup
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Superset Members + Connectors */}
+                        <div>
+                          {block.exercises.map((member, mIdx) => (
+                            <div key={member.exercise.id}>
+                              {renderExerciseRow(member.exercise.raw, member.subLabel, {
+                                isInSuperset: true,
+                                blockIndex: bIdx,
+                                totalBlocks: dayBlocks.length,
+                                groupId: block.groupId,
+                                memberIndex: mIdx,
+                                totalMembers: block.exercises.length,
+                              })}
+                              {mIdx < block.exercises.length - 1 && (
+                                <SupersetConnector
+                                  editable
+                                  restSeconds={member.exercise.rest_seconds}
+                                  onChangeRest={(secs) =>
+                                    handleUpdateRestSeconds(day.dayIndex, member.exercise.id, secs)
+                                  }
+                                />
+                              )}
+                            </div>
+                          ))}
+                        </div>
+
+                        {/* Optional Rest Between Rounds */}
+                        {lastMember && (
+                          <div className="pt-1 flex items-center justify-end gap-2 text-xs">
+                            <Clock className="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400" />
+                            <span className="text-indigo-700 dark:text-indigo-300 font-semibold">
+                              Rest between rounds (optional):
+                            </span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="5"
+                              inputMode="numeric"
+                              value={lastMember.restSeconds ?? ''}
+                              onChange={(e) =>
+                                handleUpdateRestSeconds(
+                                  day.dayIndex,
+                                  lastMember.tempId,
+                                  parseRestSecondsInput(e.target.value)
+                                )
+                              }
+                              placeholder="opt"
+                              className="w-16 px-2 py-1 rounded-lg bg-white dark:bg-slate-800 border border-indigo-200 dark:border-slate-700 text-center font-mono text-xs font-bold text-slate-900 dark:text-white placeholder-slate-400 focus:border-indigo-500 outline-none"
+                            />
+                            <span className="text-slate-500 dark:text-slate-400">s</span>
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })
+                })()
               )}
             </div>
           </div>

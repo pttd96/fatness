@@ -252,6 +252,8 @@ erDiagram
         varchar status "active, completed"
         varchar created_by "creator email"
         varchar updated_by "updater email"
+        text superset_group "e.g. SUPERSET_<id> (nullable)"
+        int rest_seconds "optional rest in seconds (solo & superset)"
     }
 
     notifications {

@@ -51,6 +51,8 @@ export interface PlannedExerciseWithDetails {
   status: 'active' | 'completed'
   created_by?: string | null
   updated_by?: string | null
+  superset_group?: string | null
+  rest_seconds?: number | null
   exercise_name: string
   muscle_group: string
   youtube_url: string | null
@@ -101,6 +103,8 @@ export interface CreatePlannedExerciseInput {
   target_weight_kg?: number | null
   coaching_notes?: string | null
   actual_log?: string | null
+  superset_group?: string | null
+  rest_seconds?: number | null
 }
 
 export interface CreatePlanRequest {
@@ -126,6 +130,8 @@ export interface UpdatePlannedExerciseTargets {
   target_reps?: string | null
   target_weight_kg?: number | null
   coaching_notes?: string | null
+  superset_group?: string | null
+  rest_seconds?: number | null
 }
 
 export interface AddExerciseToDayRequest {
@@ -136,6 +142,8 @@ export interface AddExerciseToDayRequest {
   target_reps?: string | null
   target_weight_kg?: number | null
   coaching_notes?: string | null
+  superset_group?: string | null
+  rest_seconds?: number | null
 }
 
 export interface ExerciseOrderItem {
@@ -143,6 +151,8 @@ export interface ExerciseOrderItem {
   exercise_order: number
   day_index?: number
   day_label?: string
+  superset_group?: string | null
+  rest_seconds?: number | null
 }
 
 export interface ReorderExercisesRequest {

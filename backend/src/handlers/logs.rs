@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     errors::AppError,
+    handlers::plans::dissolve_singleton_supersets,
     middleware::auth::AuthUser,
     models::{
         plan::{WeeklyPlan, WeeklyPlanWithExercises},
@@ -300,6 +301,7 @@ pub async fn batch_log_exercises(
                pe.exercise_order, pe.target_sets, pe.target_reps, pe.target_weight_kg,
                pe.coaching_notes, pe.actual_log, pe.logged_at,
                pe.status, pe.created_by, pe.updated_by,
+               pe.superset_group, pe.rest_seconds,
                e.name AS exercise_name, e.muscle_group, e.youtube_url
         FROM public.planned_exercises pe
         JOIN public.exercises e ON e.id = pe.exercise_id
@@ -352,7 +354,8 @@ pub async fn log_exercise(
         RETURNING pe.id, pe.weekly_plan_id, pe.exercise_id, pe.day_label, pe.day_index,
                   pe.exercise_order, pe.target_sets, pe.target_reps, pe.target_weight_kg,
                   pe.coaching_notes, pe.actual_log, pe.logged_at,
-                  pe.status, pe.created_by, pe.updated_by
+                  pe.status, pe.created_by, pe.updated_by,
+                  pe.superset_group, pe.rest_seconds
         "#,
     )
     .bind(id)
@@ -380,25 +383,30 @@ pub async fn delete_planned_exercise(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, AppError> {
-    let result = sqlx::query(
+    let mut tx = state.db.begin().await?;
+    let weekly_plan_id = sqlx::query_scalar::<_, Uuid>(
         r#"
         DELETE FROM public.planned_exercises pe
         USING public.weekly_plans wp
         WHERE pe.id = $1
           AND pe.weekly_plan_id = wp.id
           AND wp.user_id = $2
+        RETURNING pe.weekly_plan_id
         "#,
     )
     .bind(id)
     .bind(auth_user.user_id)
-    .execute(&state.db)
+    .fetch_optional(&mut *tx)
     .await?;
 
-    if result.rows_affected() == 0 {
+    let Some(plan_id) = weekly_plan_id else {
         return Err(AppError::NotFound(
             "Planned exercise not found or does not belong to you".to_string(),
         ));
-    }
+    };
+
+    dissolve_singleton_supersets(&mut tx, plan_id).await?;
+    tx.commit().await?;
 
     Ok(StatusCode::NO_CONTENT)
 }

@@ -41,6 +41,14 @@ pub struct PaginationParams {
     pub per_page: Option<u32>,
 }
 
+pub fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreatePlannedExerciseInput {
     pub exercise_id: serde_json::Value,
@@ -57,6 +65,10 @@ pub struct CreatePlannedExerciseInput {
     pub coaching_notes: Option<String>,
     #[serde(default)]
     pub actual_log: Option<String>,
+    #[serde(default)]
+    pub superset_group: Option<String>,
+    #[serde(default)]
+    pub rest_seconds: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,6 +87,10 @@ pub struct ExerciseOrderItem {
     pub day_index: Option<i32>,
     #[serde(default)]
     pub day_label: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub superset_group: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub rest_seconds: Option<Option<i32>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,4 +101,41 @@ pub struct ReorderExercisesRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RolloverPlanRequest {
     pub new_week_start: Option<NaiveDate>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ExerciseOrderItem;
+
+    #[test]
+    fn deserializes_double_option_fields_accurately() {
+        let id = "11111111-1111-1111-1111-111111111111";
+
+        let omitted: ExerciseOrderItem = serde_json::from_str(&format!(
+            r#"{{"id":"{}","exercise_order":1}}"#,
+            id
+        ))
+        .unwrap();
+        assert_eq!(omitted.superset_group, None);
+        assert_eq!(omitted.rest_seconds, None);
+
+        let explicit_null: ExerciseOrderItem = serde_json::from_str(&format!(
+            r#"{{"id":"{}","exercise_order":2,"superset_group":null,"rest_seconds":null}}"#,
+            id
+        ))
+        .unwrap();
+        assert_eq!(explicit_null.superset_group, Some(None));
+        assert_eq!(explicit_null.rest_seconds, Some(None));
+
+        let with_values: ExerciseOrderItem = serde_json::from_str(&format!(
+            r#"{{"id":"{}","exercise_order":3,"superset_group":"SUPERSET_abc123","rest_seconds":45}}"#,
+            id
+        ))
+        .unwrap();
+        assert_eq!(
+            with_values.superset_group,
+            Some(Some("SUPERSET_abc123".to_string()))
+        );
+        assert_eq!(with_values.rest_seconds, Some(Some(45)));
+    }
 }

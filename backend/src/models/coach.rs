@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::models::plan::WeeklyPlanWithExercises;
+use crate::models::plan::{deserialize_double_option, WeeklyPlanWithExercises};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientLookupResponse {
@@ -22,6 +22,10 @@ pub struct UpdatePlannedExerciseTargets {
     pub target_reps: Option<String>,
     pub target_weight_kg: Option<f64>,
     pub coaching_notes: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub superset_group: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub rest_seconds: Option<Option<i32>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,6 +37,10 @@ pub struct AddExerciseToDayRequest {
     pub target_reps: Option<String>,
     pub target_weight_kg: Option<f64>,
     pub coaching_notes: Option<String>,
+    #[serde(default)]
+    pub superset_group: Option<String>,
+    #[serde(default)]
+    pub rest_seconds: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
