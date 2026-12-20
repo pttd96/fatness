@@ -15,6 +15,8 @@ import {
 } from 'lucide-react'
 import { api } from '../lib/api'
 import { MOCK_EXERCISES } from '../lib/mockData'
+import { extractYouTubeVideoId } from '../lib/youtube'
+import { ExerciseThumbnail } from '../components/ExerciseThumbnail'
 import type { Exercise, MuscleGroup } from '../types'
 import { useAuth } from '../hooks/useAuth'
 
@@ -238,78 +240,106 @@ export function ExerciseCatalog() {
           {filtered.map((ex) => (
             <div
               key={ex.id}
-              className="flex flex-col justify-between rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700 p-6 transition-all group shadow-xs hover:shadow-lg relative"
+              className="flex flex-col rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700 overflow-hidden transition-all group shadow-xs hover:shadow-lg relative"
             >
-              <div>
-                {/* Top Badge & Action Icons */}
-                <div className="flex items-start justify-between gap-2 mb-3">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800">
-                    {ex.muscle_group}
-                  </span>
+              {/* Thumbnail Header */}
+              {ex.youtube_url ? (
+                <a
+                  href={ex.youtube_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={`Watch ${ex.name} tutorial`}
+                  className="block focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                >
+                  <ExerciseThumbnail
+                    name={ex.name}
+                    muscleGroup={ex.muscle_group}
+                    youtubeUrl={ex.youtube_url}
+                    variant="card"
+                  />
+                </a>
+              ) : (
+                <ExerciseThumbnail
+                  name={ex.name}
+                  muscleGroup={ex.muscle_group}
+                  youtubeUrl={null}
+                  variant="card"
+                  showPlayOverlay={false}
+                />
+              )}
 
-                  {/* Actions: Edit & Delete (Coach Only) + Video (All) */}
-                  <div className="flex items-center gap-1">
-                    {ex.youtube_url && (
-                      <a
-                        href={ex.youtube_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 p-1.5 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors"
-                        title="Watch tutorial"
-                      >
-                        <Youtube className="w-4 h-4" />
-                      </a>
-                    )}
-                    {isCoach && (
-                      <>
-                        <button
-                          onClick={() => openEditModal(ex)}
-                          className="text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-400 p-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-lg transition-colors"
-                          title="Edit exercise"
+              <div className="flex flex-col justify-between flex-1 p-5">
+                <div>
+                  {/* Top Badge & Action Icons */}
+                  <div className="flex items-start justify-between gap-2 mb-3">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800">
+                      {ex.muscle_group}
+                    </span>
+
+                    {/* Actions: Edit & Delete (Coach Only) + Video (All) */}
+                    <div className="flex items-center gap-1">
+                      {ex.youtube_url && (
+                        <a
+                          href={ex.youtube_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 p-1.5 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors"
+                          title="Watch tutorial"
                         >
-                          <Edit2 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          onClick={() => handleDeleteExercise(ex)}
-                          disabled={deletingId === ex.id}
-                          className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 p-1.5 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors"
-                          title="Delete exercise"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </>
-                    )}
+                          <Youtube className="w-4 h-4" />
+                        </a>
+                      )}
+                      {isCoach && (
+                        <>
+                          <button
+                            onClick={() => openEditModal(ex)}
+                            className="text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-400 p-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-lg transition-colors"
+                            title="Edit exercise"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleDeleteExercise(ex)}
+                            disabled={deletingId === ex.id}
+                            className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 p-1.5 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors"
+                            title="Delete exercise"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
+
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white group-hover:text-emerald-700 dark:group-hover:text-emerald-400 transition-colors">
+                    {ex.name}
+                  </h3>
+
+                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-2 line-clamp-3 leading-relaxed">
+                    {ex.description || 'Compound or isolation movement targeting primary muscle groups.'}
+                  </p>
+
+                  {ex.notes && (
+                    <div className="mt-3.5 p-3 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/40 border border-emerald-200/60 dark:border-emerald-800/60 text-[11px] text-slate-700 dark:text-slate-300">
+                      <span className="font-bold text-emerald-800 dark:text-emerald-400">Pro Tip: </span>
+                      {ex.notes}
+                    </div>
+                  )}
                 </div>
 
-                <h3 className="text-lg font-bold text-slate-900 dark:text-white group-hover:text-emerald-700 dark:group-hover:text-emerald-400 transition-colors">
-                  {ex.name}
-                </h3>
-
-                <p className="text-xs text-slate-600 dark:text-slate-400 mt-2 line-clamp-3 leading-relaxed">
-                  {ex.description || 'Compound or isolation movement targeting primary muscle groups.'}
-                </p>
-
-                {ex.notes && (
-                  <div className="mt-3.5 p-3 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/40 border border-emerald-200/60 dark:border-emerald-800/60 text-[11px] text-slate-700 dark:text-slate-300">
-                    <span className="font-bold text-emerald-800 dark:text-emerald-400">Pro Tip: </span>
-                    {ex.notes}
+                {ex.youtube_url && (
+                  <div className="mt-5 pt-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
+                    <a
+                      href={ex.youtube_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors"
+                    >
+                      Watch form video <ExternalLink className="w-3 h-3" />
+                    </a>
                   </div>
                 )}
               </div>
-
-              {ex.youtube_url && (
-                <div className="mt-5 pt-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
-                  <a
-                    href={ex.youtube_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors"
-                  >
-                    Watch form video <ExternalLink className="w-3 h-3" />
-                  </a>
-                </div>
-              )}
             </div>
           ))}
         </div>
@@ -318,9 +348,9 @@ export function ExerciseCatalog() {
       {/* Create / Edit Exercise Modal Popup (Coach Only) */}
       {isModalOpen && isCoach && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+          <div className="w-full max-w-lg max-h-[90vh] flex flex-col bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
             {/* Modal Header */}
-            <div className="p-6 bg-slate-50/80 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+            <div className="p-6 bg-slate-50/80 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between flex-shrink-0">
               <div className="flex items-center gap-3">
                 <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 rounded-2xl border border-emerald-200 dark:border-emerald-800">
                   <Dumbbell className="w-5 h-5" />
@@ -345,7 +375,7 @@ export function ExerciseCatalog() {
             </div>
 
             {/* Modal Form */}
-            <form onSubmit={handleSaveExercise} className="p-6 space-y-4">
+            <form onSubmit={handleSaveExercise} className="p-6 space-y-4 overflow-y-auto">
               {/* Exercise Name */}
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 mb-1.5">
@@ -419,6 +449,32 @@ export function ExerciseCatalog() {
                   onChange={(e) => setFormYoutube(e.target.value)}
                   className="w-full px-4 py-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-sm text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-700 focus:border-emerald-500 outline-none transition-all"
                 />
+                {formYoutube.trim() && (
+                  <div className="mt-2.5">
+                    {extractYouTubeVideoId(formYoutube) ? (
+                      <div className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60">
+                        <div className="max-w-[260px] mx-auto sm:mx-0">
+                          <ExerciseThumbnail
+                            name={formName || 'Exercise preview'}
+                            muscleGroup={formMuscle}
+                            youtubeUrl={formYoutube}
+                            variant="card"
+                            showPlayOverlay={false}
+                            className="border-b-0"
+                          />
+                        </div>
+                        <div className="px-3 py-1.5 border-t border-slate-200/80 dark:border-slate-700/80 flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                          <Youtube className="w-3.5 h-3.5 text-red-600 dark:text-red-400 flex-shrink-0" />
+                          <span>YouTube thumbnail preview detected</span>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Non-YouTube link — thumbnail preview unavailable (will display fallback banner).
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Modal Actions */}

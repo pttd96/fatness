@@ -17,6 +17,8 @@ import {
 } from 'lucide-react'
 import { api } from '../lib/api'
 import { SupersetConnector } from '../components/SupersetConnector'
+import { ExerciseThumbnail } from '../components/ExerciseThumbnail'
+import { resolveExerciseThumbnail } from '../lib/youtube'
 import {
   buildDayBlocks,
   formatRestSeconds,
@@ -64,6 +66,7 @@ export function Workout() {
   const [submitSuccess, setSubmitSuccess] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  const [brokenThumbIds, setBrokenThumbIds] = useState<Record<string, boolean>>({})
 
   useEffect(() => {
     async function load() {
@@ -420,16 +423,40 @@ export function Workout() {
                       )}
 
                       {exercise.youtube_url && (
-                        <a
-                          href={exercise.youtube_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title="Watch Form Tutorial"
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/60 text-red-700 dark:text-red-300 border border-red-200/80 dark:border-red-800/80 transition-colors"
-                        >
-                          <Youtube className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
-                          <span className="hidden sm:inline">Form</span>
-                        </a>
+                        resolveExerciseThumbnail({ youtube_url: exercise.youtube_url }) &&
+                        !brokenThumbIds[exercise.id] ? (
+                          <a
+                            href={exercise.youtube_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={`Watch ${exercise.exercise_name} Form Tutorial`}
+                            className="inline-flex items-center rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                          >
+                            <ExerciseThumbnail
+                              name={exercise.exercise_name}
+                              muscleGroup={exercise.muscle_group}
+                              youtubeUrl={exercise.youtube_url}
+                              variant="compact"
+                              onBroken={() =>
+                                setBrokenThumbIds((prev) => ({
+                                  ...prev,
+                                  [exercise.id]: true,
+                                }))
+                              }
+                            />
+                          </a>
+                        ) : (
+                          <a
+                            href={exercise.youtube_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Watch Form Tutorial"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/60 text-red-700 dark:text-red-300 border border-red-200/80 dark:border-red-800/80 transition-colors"
+                          >
+                            <Youtube className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
+                            <span className="hidden sm:inline">Form</span>
+                          </a>
+                        )
                       )}
 
                       <button
