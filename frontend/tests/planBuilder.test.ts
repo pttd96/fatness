@@ -3,10 +3,12 @@ import assert from 'node:assert/strict'
 import {
   builderDaysToCreatePayload,
   builderDaysToUpdatePayload,
+  computeDayStats,
   computePlanProgress,
   moveBlockAcrossDays,
   moveSingleExerciseToDay,
   planToBuilderDays,
+  serializeBuilderDraft,
   type BuilderDay,
 } from '../src/lib/planBuilder.ts'
 import type { WeeklyPlanWithExercises } from '../src/types/index.ts'
@@ -219,5 +221,34 @@ describe('planBuilder helpers', () => {
       dayCount: 0,
       lastLoggedAt: null,
     })
+  })
+
+  it('computeDayStats counts exercises, strength sets, cardio, supersets, and logged rows accurately', () => {
+    const days = planToBuilderDays(makeSamplePlan())
+    assert.deepEqual(computeDayStats(days[0]), {
+      exerciseCount: 2,
+      totalSets: 8,
+      cardioCount: 0,
+      supersetCount: 1,
+      loggedCount: 1,
+    })
+    assert.deepEqual(computeDayStats(days[1]), {
+      exerciseCount: 1,
+      totalSets: 0,
+      cardioCount: 1,
+      supersetCount: 0,
+      loggedCount: 1,
+    })
+  })
+
+  it('serializeBuilderDraft changes when any editable target changes and stays stable otherwise', () => {
+    const days = planToBuilderDays(makeSamplePlan())
+    const snap1 = serializeBuilderDraft('2026-12-21', 'upper_lower', days)
+    const snap2 = serializeBuilderDraft('2026-12-21', 'upper_lower', planToBuilderDays(makeSamplePlan()))
+    assert.equal(snap1, snap2)
+
+    days[0].exercises[0].targetWeightKg = 90
+    const snap3 = serializeBuilderDraft('2026-12-21', 'upper_lower', days)
+    assert.notEqual(snap1, snap3)
   })
 })

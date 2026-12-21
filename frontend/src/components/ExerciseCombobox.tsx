@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useMemo } from 'react'
 import { Check, ChevronDown, Dumbbell, Search, X } from 'lucide-react'
+import { getMuscleGroupBadge } from '../lib/muscleColors'
 import type { Exercise } from '../types'
 
 interface ExerciseComboboxProps {
@@ -10,30 +11,10 @@ interface ExerciseComboboxProps {
   placeholder?: string
   className?: string
   inputClassName?: string
+  variant?: 'default' | 'quiet'
   disabled?: boolean
   autoFocus?: boolean
   id?: string
-}
-
-function getMuscleGroupBadge(mg: string): string {
-  switch (mg.toLowerCase()) {
-    case 'cardio':
-      return 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/60 dark:text-orange-300 dark:border-orange-800'
-    case 'chest':
-      return 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800'
-    case 'back':
-      return 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800'
-    case 'legs':
-      return 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/60 dark:text-purple-300 dark:border-purple-800'
-    case 'shoulders':
-      return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800'
-    case 'arms':
-      return 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
-    case 'core':
-      return 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-800'
-    default:
-      return 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
-  }
 }
 
 export function ExerciseCombobox({
@@ -44,6 +25,7 @@ export function ExerciseCombobox({
   placeholder = 'Search movement (e.g. Bench Press)...',
   className = '',
   inputClassName = '',
+  variant = 'default',
   disabled = false,
   autoFocus = false,
   id,
@@ -172,10 +154,14 @@ export function ExerciseCombobox({
     ? searchQuery
     : effectiveExerciseName
 
+  const isQuiet = variant === 'quiet'
+
   return (
     <div ref={containerRef} className={`relative ${className}`}>
-      <div className="relative flex items-center">
-        <Search className="absolute left-3 w-4 h-4 text-slate-400 dark:text-slate-500 pointer-events-none" />
+      <div className="relative flex items-center group/combo">
+        {!isQuiet && (
+          <Search className="absolute left-3 w-4 h-4 text-slate-400 dark:text-slate-500 pointer-events-none" />
+        )}
 
         <input
           id={id}
@@ -194,12 +180,18 @@ export function ExerciseCombobox({
             setIsOpen(true)
           }}
           onKeyDown={handleKeyDown}
-          className={`w-full pl-9 pr-14 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white rounded-xl text-sm font-semibold focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 outline-none transition-all shadow-2xs ${
-            disabled ? 'opacity-60 cursor-not-allowed' : ''
-          } ${inputClassName}`}
+          className={`w-full outline-none transition-all ${
+            isQuiet
+              ? 'pl-2 pr-12 py-1.5 bg-transparent hover:bg-slate-100/80 dark:hover:bg-slate-800/80 border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:bg-white dark:focus:bg-slate-900 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 text-slate-900 dark:text-white rounded-lg text-sm font-bold'
+              : 'pl-9 pr-14 py-2 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white rounded-xl text-sm font-semibold focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 shadow-2xs'
+          } ${disabled ? 'opacity-60 cursor-not-allowed' : ''} ${inputClassName}`}
         />
 
-        <div className="absolute right-2 flex items-center gap-1 text-slate-400 dark:text-slate-500">
+        <div
+          className={`absolute right-1.5 flex items-center gap-0.5 text-slate-400 dark:text-slate-500 transition-opacity ${
+            isQuiet && !isOpen ? 'opacity-0 group-hover/combo:opacity-100 focus-within:opacity-100' : ''
+          }`}
+        >
           {(searchQuery || selectedExercise) && !disabled && (
             <button
               type="button"

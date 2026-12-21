@@ -1,7 +1,6 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react'
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
-  Activity,
   AlertTriangle,
   ArrowLeft,
   ArrowUpDown,
@@ -9,27 +8,28 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Clock,
   Copy,
   Dumbbell,
   Edit3,
-  ExternalLink,
-  Flame,
   GripVertical,
   Layers,
   Link2,
   Plus,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Unlink,
+  User,
   Users,
   Wand2,
 } from 'lucide-react'
 import { api } from '../lib/api'
-import { ExerciseCombobox } from '../components/ExerciseCombobox'
 import { SupersetConnector } from '../components/SupersetConnector'
+import { PlanBuilderRow } from '../components/PlanBuilderRow'
 import {
   buildDayBlocks,
   linkBlockWithNext,
@@ -43,6 +43,7 @@ import {
 import {
   builderDaysToCreatePayload,
   builderDaysToUpdatePayload,
+  computeDayStats,
   fromSupersetAdapters,
   getMondayOfCurrentWeek,
   mapTemplateDays,
@@ -50,6 +51,7 @@ import {
   moveSingleExerciseToDay,
   normalizeSplitType,
   planToBuilderDays,
+  serializeBuilderDraft,
   SPLIT_TEMPLATES,
   toSupersetAdapters,
   type BuilderDay,
@@ -64,28 +66,20 @@ import type {
   SplitType,
   WeeklyPlanWithExercises,
 } from '../types'
-import {
-  parseNonNegativeDecimalInput,
-  parsePositiveIntInput,
-} from '../lib/cardioLogParser'
-import {
-  estimateCardioCaloriesFromLog,
-  formatCalorieTooltip,
-} from '../lib/calorieCalculator'
 import { useAuth } from '../hooks/useAuth'
 
 const SPLIT_OPTIONS: { value: SplitType; label: string }[] = [
-  { value: 'push_pull_legs', label: 'PUSH PULL LEGS' },
-  { value: 'upper_lower', label: 'UPPER LOWER' },
-  { value: 'bro_split', label: 'BRO SPLIT' },
-  { value: 'full_body', label: 'FULL BODY' },
-  { value: 'custom', label: 'CUSTOM' },
+  { value: 'push_pull_legs', label: 'Push Pull Legs' },
+  { value: 'upper_lower', label: 'Upper Lower' },
+  { value: 'bro_split', label: 'Bro Split' },
+  { value: 'full_body', label: 'Full Body' },
+  { value: 'custom', label: 'Custom' },
 ]
 
 export function PlanBuilder() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
-  const { isCoach, userProfile } = useAuth()
+  const { isCoach } = useAuth()
 
   // URL query parameters
   const urlMode = searchParams.get('mode') // 'edit' | 'new' | null
@@ -104,6 +98,12 @@ export function PlanBuilder() {
   const [days, setDays] = useState<BuilderDay[]>(SPLIT_TEMPLATES.push_pull_legs)
   const [exercisesList, setExercisesList] = useState<Exercise[]>(MOCK_EXERCISES)
   const catalogRef = useRef<Exercise[]>(MOCK_EXERCISES)
+
+  // UX Chrome State: Collapsible Setup Drawer, Day Focus Filter, Collapsed Days, Dirty Tracking
+  const [setupOpen, setSetupOpen] = useState<boolean>(urlMode === 'new')
+  const [focusedDayIndex, setFocusedDayIndex] = useState<number | null>(null)
+  const [collapsedDays, setCollapsedDays] = useState<Record<number, boolean>>({})
+  const [savedSnapshot, setSavedSnapshot] = useState<string>('')
 
   // Loading & Action States
   const [loadingContext, setLoadingContext] = useState(true)
@@ -135,6 +135,12 @@ export function PlanBuilder() {
     isEndZone?: boolean
   } | null>(null)
 
+  const currentSnapshot = useMemo(
+    () => serializeBuilderDraft(weekStart, splitType, days),
+    [weekStart, splitType, days]
+  )
+  const isDirty = savedSnapshot !== '' && currentSnapshot !== savedSnapshot
+
   const showNotice = useCallback((msg: string) => {
     setBannerNotice(msg)
     setTimeout(() => {
@@ -143,30 +149,42 @@ export function PlanBuilder() {
   }, [])
 
   const hydrateFromExistingPlan = useCallback((plan: WeeklyPlanWithExercises) => {
-    setBuilderMode('edit')
-    setEditingPlan(plan)
-    setWeekStart(plan.week_start)
-    setSplitType(normalizeSplitType(plan.split_type))
+    const nextSplit = normalizeSplitType(plan.split_type)
     const hydratedDays = planToBuilderDays(plan)
-    setDays(
+    const finalDays =
       hydratedDays.length > 0
         ? hydratedDays
         : [{ dayIndex: 1, dayLabel: 'Day 1', exercises: [] }]
-    )
+
+    setBuilderMode('edit')
+    setEditingPlan(plan)
+    setWeekStart(plan.week_start)
+    setSplitType(nextSplit)
+    setDays(finalDays)
+    setSavedSnapshot(serializeBuilderDraft(plan.week_start, nextSplit, finalDays))
+    setFocusedDayIndex(null)
+    setCollapsedDays({})
+    setSetupOpen(false) // Auto-collapse setup drawer in Edit Mode so Day #1 starts above the fold
     setErrorBanner(null)
   }, [])
 
   const hydrateForNewPlan = useCallback((catalog: Exercise[], preferredSplit?: string | null) => {
     const chosenSplit = normalizeSplitType(preferredSplit || 'push_pull_legs')
+    const nextWeek = getMondayOfCurrentWeek()
+    const nextDays =
+      chosenSplit === 'custom'
+        ? []
+        : mapTemplateDays(SPLIT_TEMPLATES[chosenSplit] || [], catalog)
+
     setBuilderMode('create')
     setEditingPlan(null)
-    setWeekStart(getMondayOfCurrentWeek())
+    setWeekStart(nextWeek)
     setSplitType(chosenSplit)
-    if (chosenSplit === 'custom') {
-      setDays([])
-    } else {
-      setDays(mapTemplateDays(SPLIT_TEMPLATES[chosenSplit] || [], catalog))
-    }
+    setDays(nextDays)
+    setSavedSnapshot(serializeBuilderDraft(nextWeek, chosenSplit, nextDays))
+    setFocusedDayIndex(null)
+    setCollapsedDays({})
+    setSetupOpen(true) // Auto-expand setup drawer in Create Mode for week & template selection
     setErrorBanner(null)
   }, [])
 
@@ -178,7 +196,6 @@ export function PlanBuilder() {
       setLoadingContext(true)
       setErrorBanner(null)
 
-      // 1. Load exercise catalog
       let catalog: Exercise[] = MOCK_EXERCISES
       try {
         const fetched = await api.exercises.list()
@@ -192,7 +209,6 @@ export function PlanBuilder() {
       catalogRef.current = catalog
       setExercisesList(catalog)
 
-      // 2. Load coach roster in background if coach
       if (isCoach) {
         api.coach
           .listClients()
@@ -204,7 +220,6 @@ export function PlanBuilder() {
           })
       }
 
-      // 3. Always fetch user's own current plan so toggling "For Myself" is instant
       let ownPlan: WeeklyPlanWithExercises | null = null
       try {
         ownPlan = await api.plans.getCurrent()
@@ -214,7 +229,6 @@ export function PlanBuilder() {
       if (cancelled) return
       setPersonalPlan(ownPlan)
 
-      // 4. Hydrate based on URL params (Client vs Personal, Edit vs Create)
       if (isCoach && urlClientId) {
         setAssignTarget('client')
         try {
@@ -258,9 +272,16 @@ export function PlanBuilder() {
     return () => {
       cancelled = true
     }
-  }, [isCoach, urlClientId, urlMode, urlRolledOver, hydrateFromExistingPlan, hydrateForNewPlan, showNotice])
+  }, [
+    isCoach,
+    urlClientId,
+    urlMode,
+    urlRolledOver,
+    hydrateFromExistingPlan,
+    hydrateForNewPlan,
+    showNotice,
+  ])
 
-  // Recipient helpers
   const activeRecipientPlan: WeeklyPlanWithExercises | null =
     isCoach && assignTarget === 'client' ? selectedClient?.active_plan ?? null : personalPlan
 
@@ -280,9 +301,9 @@ export function PlanBuilder() {
         hydrateForNewPlan(catalogRef.current)
       }
     } else {
-      // Switching to client without a selected client yet -> start in create mode until client picked
       setSearchParams({ mode: 'new' }, { replace: true })
       hydrateForNewPlan(catalogRef.current)
+      setSetupOpen(true)
     }
   }
 
@@ -363,22 +384,21 @@ export function PlanBuilder() {
     }
   }
 
-  // Template application (Create Mode)
   const handleApplyTemplate = (type: SplitType) => {
     setSplitType(type)
-    if (builderMode === 'edit') {
-      // In edit mode, split type selector only changes the plan's split_type metadata without wiping days
-      return
-    }
+    if (builderMode === 'edit') return
     if (type === 'custom') {
       setDays([])
+      setFocusedDayIndex(null)
       return
     }
     const template = SPLIT_TEMPLATES[type] || []
     setDays(mapTemplateDays(template, exercisesList))
+    setFocusedDayIndex(null)
+    setCollapsedDays({})
   }
 
-  // Day CRUD
+  // Day CRUD & Collapse Helpers
   const handleAddDay = () => {
     const nextIndex = days.reduce((max, d) => Math.max(max, d.dayIndex), 0) + 1
     setDays((prev) => [
@@ -389,6 +409,10 @@ export function PlanBuilder() {
         exercises: [],
       },
     ])
+    setCollapsedDays((prev) => ({ ...prev, [nextIndex]: false }))
+    if (focusedDayIndex !== null) {
+      setFocusedDayIndex(nextIndex)
+    }
   }
 
   const handleRemoveDay = (dayIndexToRemove: number) => {
@@ -410,6 +434,9 @@ export function PlanBuilder() {
         .filter((d) => d.dayIndex !== dayIndexToRemove)
         .map((d, i) => ({ ...d, dayIndex: i + 1 }))
     )
+    if (focusedDayIndex === dayIndexToRemove) {
+      setFocusedDayIndex(null)
+    }
   }
 
   const handleDayLabelChange = (dayIndex: number, newLabel: string) => {
@@ -418,10 +445,29 @@ export function PlanBuilder() {
     )
   }
 
+  const toggleDayCollapse = (dayIndex: number) => {
+    setCollapsedDays((prev) => ({ ...prev, [dayIndex]: !prev[dayIndex] }))
+  }
+
+  const allCollapsed = days.length > 0 && days.every((d) => Boolean(collapsedDays[d.dayIndex]))
+
+  const handleToggleCollapseAll = () => {
+    if (allCollapsed) {
+      setCollapsedDays({})
+    } else {
+      const next: Record<number, boolean> = {}
+      days.forEach((d) => {
+        next[d.dayIndex] = true
+      })
+      setCollapsedDays(next)
+    }
+  }
+
   // Exercise CRUD & Superset Handlers
   const handleAddExerciseToDay = (dayIndex: number) => {
     const defaultEx = exercisesList[0] || MOCK_EXERCISES[0]
     const isCardio = defaultEx.exercise_type === 'cardio'
+    setCollapsedDays((prev) => ({ ...prev, [dayIndex]: false }))
     setDays((prev) =>
       prev.map((d) => {
         if (d.dayIndex !== dayIndex) return d
@@ -588,7 +634,7 @@ export function PlanBuilder() {
     )
   }
 
-  // HTML5 Drag & Drop Handlers (block-level, supports cross-day & within-day)
+  // HTML5 Drag & Drop Handlers (block-level, supports cross-day & drop-on-collapsed-day)
   const handleBlockDragStart = (
     e: React.DragEvent,
     dayIndex: number,
@@ -694,7 +740,7 @@ export function PlanBuilder() {
     }
   }
 
-  // Save Flows (Update In-Place vs Create New)
+  // Save Flows
   const executeUpdateExistingPlan = async () => {
     if (!editingPlan) return
     setSaving(true)
@@ -765,7 +811,8 @@ export function PlanBuilder() {
     }
 
     if (isCoach && assignTarget === 'client' && !selectedClient) {
-      setErrorBanner('Please select or look up a client before saving.')
+      setSetupOpen(true)
+      setErrorBanner('Please select or look up a client in Plan Setup before saving.')
       return
     }
 
@@ -774,7 +821,6 @@ export function PlanBuilder() {
       return
     }
 
-    // Creating a new plan: warn if recipient already has an active plan
     if (activeRecipientPlan && activeRecipientPlan.status === 'active') {
       setShowConfirmModal(true)
       return
@@ -790,20 +836,24 @@ export function PlanBuilder() {
         : '/coach'
       : '/dashboard'
 
+  const recipientDisplayName =
+    isCoach && assignTarget === 'client'
+      ? selectedClient?.display_name || selectedClient?.email || 'Select Client'
+      : 'Personal Plan'
+
   const primaryButtonLabel = () => {
     if (saving) {
-      if (builderMode === 'edit') return 'Saving Changes...'
-      return isCoach && assignTarget === 'client' ? 'Assigning Plan...' : 'Creating Plan...'
+      if (builderMode === 'edit') return 'Saving...'
+      return isCoach && assignTarget === 'client' ? 'Assigning...' : 'Creating...'
     }
-    if (builderMode === 'edit') {
-      return isCoach && assignTarget === 'client'
-        ? `Save Changes for ${selectedClient?.display_name || selectedClient?.email || 'Client'}`
-        : 'Save Plan Changes'
-    }
-    return isCoach && assignTarget === 'client'
-      ? `Assign to ${selectedClient?.display_name || selectedClient?.email || 'Client'}`
-      : 'Save & Activate Plan'
+    if (builderMode === 'edit') return 'Save Changes'
+    return isCoach && assignTarget === 'client' ? 'Assign Plan' : 'Save & Activate'
   }
+
+  const visibleDays =
+    focusedDayIndex === null ? days : days.filter((d) => d.dayIndex === focusedDayIndex)
+
+  const totalExercisesCount = days.reduce((sum, d) => sum + d.exercises.length, 0)
 
   if (loadingContext) {
     return (
@@ -815,111 +865,225 @@ export function PlanBuilder() {
   }
 
   return (
-    <div className="max-w-5xl mx-auto space-y-7 pb-24">
-      {/* Back Breadcrumb when managing a client */}
-      {isCoach && assignTarget === 'client' && (
-        <div>
-          <Link
-            to={cancelDestination}
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors"
+    <div className="max-w-5xl mx-auto space-y-5 pb-24">
+      {/* Sticky Slim Workspace Toolbar */}
+      <div className="sticky top-[68px] z-30 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200/90 dark:border-slate-800 shadow-sm px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        {/* Left: Back link, Recipient context pill, Mode & Week, Unsaved dot */}
+        <div className="flex items-center gap-2.5 flex-wrap min-w-0">
+          {isCoach && assignTarget === 'client' && (
+            <Link
+              to={cancelDestination}
+              title="Back to Clients"
+              className="p-1.5 rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex-shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </Link>
+          )}
+
+          {/* Recipient Pill (clickable to expand Setup Drawer) */}
+          <button
+            type="button"
+            onClick={() => setSetupOpen((prev) => !prev)}
+            className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-slate-100/90 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 border border-slate-200/80 dark:border-slate-700 transition-all max-w-[220px]"
+            title="Click to configure recipient, mode, week, or template"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Back to Clients
-          </Link>
-        </div>
-      )}
+            <span className="w-5 h-5 rounded-lg bg-emerald-600 text-white text-[11px] font-black flex items-center justify-center flex-shrink-0">
+              {isCoach && assignTarget === 'client' ? (
+                (selectedClient?.display_name || selectedClient?.email || '?')[0].toUpperCase()
+              ) : (
+                <User className="w-3 h-3" />
+              )}
+            </span>
+            <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+              {recipientDisplayName}
+            </span>
+          </button>
 
-      {/* Page Title & Primary Save CTA */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
-        <div>
-          <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight flex items-center gap-3">
-            <Layers className="w-8 h-8 text-emerald-600 dark:text-emerald-400" />
-            Workout Plan Builder
-          </h1>
-          <p className="text-slate-600 dark:text-slate-400 text-sm mt-1">
-            {builderMode === 'edit' && editingPlan
-              ? 'Edit movements, targets, supersets, and day order. Existing workout logs stay safely preserved.'
-              : 'Create a brand-new weekly workout routine from scratch or customize a proven split template.'}
-          </p>
+          {/* Mode + Week Summary Pill */}
+          <span
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-bold border ${
+              builderMode === 'edit'
+                ? 'bg-emerald-50/80 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-800/80'
+                : 'bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+            }`}
+          >
+            {builderMode === 'edit' ? (
+              <>
+                <Edit3 className="w-3 h-3" />
+                <span>Week of {weekStart}</span>
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                <span>New Plan · {weekStart}</span>
+              </>
+            )}
+          </span>
+
+          {/* Unsaved Changes Indicator */}
+          {isDirty && (
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/80">
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+              Unsaved
+            </span>
+          )}
         </div>
 
-        <button
-          type="button"
-          onClick={handlePrimarySubmit}
-          disabled={saving}
-          className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition-all self-start sm:self-auto"
-        >
-          <Check className="w-4 h-4 stroke-[3]" />
-          {primaryButtonLabel()}
-        </button>
+        {/* Right: Plan Setup toggle, Roll Over, Save CTA */}
+        <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap self-end sm:self-auto">
+          <button
+            type="button"
+            onClick={() => setSetupOpen((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-all ${
+              setupOpen
+                ? 'bg-slate-900 dark:bg-slate-700 text-white border-slate-900 dark:border-slate-600'
+                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/80'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>Plan Setup</span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                setupOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+
+          {builderMode === 'edit' && editingPlan && (
+            <button
+              type="button"
+              onClick={handleRolloverPlan}
+              disabled={rollingOver}
+              title="Copy this plan to next week with fresh logs"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 font-bold text-xs transition-all"
+            >
+              <Copy className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span className="hidden md:inline">
+                {rollingOver ? 'Rolling...' : 'Roll Over'}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handlePrimarySubmit}
+            disabled={saving}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs shadow-md shadow-emerald-600/20 transition-all"
+          >
+            <Check className="w-3.5 h-3.5 stroke-[3]" />
+            {primaryButtonLabel()}
+          </button>
+        </div>
       </div>
 
       {/* Notices & Errors */}
       {bannerNotice && (
-        <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs sm:text-sm font-semibold flex items-center gap-2.5 shadow-xs animate-in fade-in">
+        <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs sm:text-sm font-semibold flex items-center gap-2.5 shadow-xs animate-in fade-in">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
           <span>{bannerNotice}</span>
         </div>
       )}
 
       {errorBanner && (
-        <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs sm:text-sm font-semibold flex items-center gap-2.5">
+        <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs sm:text-sm font-semibold flex items-center gap-2.5">
           <AlertTriangle className="w-4 h-4 flex-shrink-0" />
           <span>{errorBanner}</span>
         </div>
       )}
 
-      {/* Coach Recipient Panel */}
-      {isCoach && (
-        <div className="p-6 sm:p-7 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Users className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-                Plan Recipient
-              </h2>
-              <p className="text-slate-500 dark:text-slate-400 text-xs mt-0.5">
-                Build or edit your own personal plan, or manage a client&apos;s training routine.
-              </p>
+      {/* Collapsible Plan Setup Drawer (Recipient, Mode, Week Start, Split Templates) */}
+      {setupOpen && (
+        <div className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-5 animate-in fade-in slide-in-from-top-1 duration-150">
+          {/* Row 1: Mode Switcher + Coach Recipient Switcher */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
+            <div className="flex items-center gap-3 flex-wrap">
+              {/* Builder Mode Segmented Control */}
+              <div className="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700">
+                <button
+                  type="button"
+                  disabled={!activeRecipientPlan}
+                  onClick={() => handleSwitchBuilderMode('edit')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                    builderMode === 'edit'
+                      ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed'
+                  }`}
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  Edit Existing
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchBuilderMode('create')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                    builderMode === 'create'
+                      ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Create New
+                </button>
+              </div>
+
+              {builderMode === 'edit' && editingPlan && (
+                <span
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider border ${
+                    editingPlan.status === 'completed'
+                      ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                      : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                  }`}
+                >
+                  {editingPlan.status === 'completed' ? '✓ Completed' : 'Active'}
+                </span>
+              )}
             </div>
 
-            <div className="inline-flex p-1 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-              <button
-                type="button"
-                onClick={() => handleSwitchTarget('myself')}
-                className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                  assignTarget === 'myself'
-                    ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                For Myself
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSwitchTarget('client')}
-                className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                  assignTarget === 'client'
-                    ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                For a Client
-              </button>
-            </div>
+            {isCoach && (
+              <div className="flex items-center gap-2.5">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 flex items-center gap-1">
+                  <Users className="w-3.5 h-3.5" /> Recipient:
+                </span>
+                <div className="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700">
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchTarget('myself')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                      assignTarget === 'myself'
+                        ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Myself
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchTarget('client')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                      assignTarget === 'client'
+                        ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    Client
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
-          {assignTarget === 'client' && (
-            <div className="pt-2 space-y-4 border-t border-slate-100 dark:border-slate-800">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* Row 2: Coach Client Picker (only when coach targeting client) */}
+          {isCoach && assignTarget === 'client' && (
+            <div className="space-y-3 pb-4 border-b border-slate-100 dark:border-slate-800">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-2">
-                    My Assigned Clients {coachClients.length > 0 && `(${coachClients.length})`}
+                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
+                    Assigned Clients {coachClients.length > 0 && `(${coachClients.length})`}
                   </label>
                   <select
                     value={selectedClient?.client_id || ''}
                     onChange={(e) => handleSelectClientFromDropdown(e.target.value)}
-                    className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-sm font-semibold focus:border-emerald-500 focus:bg-white dark:focus:bg-slate-700 outline-none"
+                    className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-xs font-semibold focus:border-emerald-500 focus:bg-white dark:focus:bg-slate-700 outline-none"
                   >
                     <option value="">-- Select from your client roster --</option>
                     {coachClients.map((c) => (
@@ -931,8 +1095,8 @@ export function PlanBuilder() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-2">
-                    Or Lookup Client by Email
+                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
+                    Or Lookup by Email
                   </label>
                   <form onSubmit={handleLookupClient} className="flex gap-2">
                     <input
@@ -940,12 +1104,12 @@ export function PlanBuilder() {
                       value={clientSearchEmail}
                       onChange={(e) => setClientSearchEmail(e.target.value)}
                       placeholder="client@example.com"
-                      className="flex-1 px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-sm font-medium focus:border-emerald-500 focus:bg-white dark:focus:bg-slate-700 outline-none"
+                      className="flex-1 px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-xs font-medium focus:border-emerald-500 focus:bg-white dark:focus:bg-slate-700 outline-none"
                     />
                     <button
                       type="submit"
                       disabled={searchingClient || !clientSearchEmail.trim()}
-                      className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs shadow-xs transition-all flex items-center gap-1.5"
+                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs transition-all flex items-center gap-1"
                     >
                       <Search className="w-3.5 h-3.5" />
                       {searchingClient ? '...' : 'Find'}
@@ -955,211 +1119,157 @@ export function PlanBuilder() {
               </div>
 
               {searchError && (
-                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300 font-medium">
+                <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300 font-medium">
                   {searchError}
                 </div>
               )}
 
               {selectedClient && (
-                <div className="p-4 rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900 text-emerald-700 dark:text-emerald-300 flex items-center justify-center font-bold text-base flex-shrink-0">
-                      {(selectedClient.display_name || selectedClient.email || 'C')[0].toUpperCase()}
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-extrabold text-slate-900 dark:text-white text-sm">
-                          {selectedClient.display_name || 'Client'}
-                        </span>
-                        <span className="text-xs text-slate-500 dark:text-slate-400">
-                          {selectedClient.email}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                        <span>
-                          Goal:{' '}
-                          <b className="text-slate-700 dark:text-slate-300 capitalize">
-                            {selectedClient.goal || 'General'}
-                          </b>
-                        </span>
-                        <span>•</span>
-                        <span>
-                          Level:{' '}
-                          <b className="text-slate-700 dark:text-slate-300 capitalize">
-                            {selectedClient.fitness_level || 'Intermediate'}
-                          </b>
-                        </span>
-                        <span>•</span>
-                        <span>
-                          Target:{' '}
-                          <b className="text-slate-700 dark:text-slate-300">
-                            {selectedClient.training_days_per_week || 4} days/wk
-                          </b>
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div>
-                    {selectedClient.active_plan ? (
-                      <span
-                        className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${
-                          selectedClient.active_plan.status === 'completed'
-                            ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                            : 'bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
-                        }`}
-                      >
-                        {selectedClient.active_plan.status === 'completed' ? (
-                          <Check className="w-3.5 h-3.5" />
-                        ) : (
-                          <Calendar className="w-3.5 h-3.5" />
-                        )}
-                        {selectedClient.active_plan.status === 'completed'
-                          ? 'Completed Plan'
-                          : 'Active Plan'}
-                        : {selectedClient.active_plan.split_type.replace(/_/g, ' ')}
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-                        No Active Plan
-                      </span>
-                    )}
+                <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-800/60 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {selectedClient.display_name || 'Client'}
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {selectedClient.email}
+                    </span>
+                    <span className="text-slate-300 dark:text-slate-700">•</span>
+                    <span className="capitalize text-slate-600 dark:text-slate-300">
+                      {selectedClient.goal || 'General'} ·{' '}
+                      {selectedClient.fitness_level || 'Intermediate'} ·{' '}
+                      {selectedClient.training_days_per_week || 4}d/wk
+                    </span>
                   </div>
                 </div>
               )}
             </div>
           )}
+
+          {/* Row 3: Week Starting Date & Split Style / Templates */}
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+            <div className="md:col-span-4">
+              <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                Week Starting (Monday)
+              </label>
+              <input
+                type="date"
+                value={weekStart}
+                onChange={(e) => setWeekStart(e.target.value)}
+                className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-xs font-semibold focus:border-emerald-500 focus:bg-white dark:focus:bg-slate-700 outline-none"
+              />
+              {builderMode === 'edit' && editingPlan?.created_by && (
+                <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-1.5 font-mono truncate">
+                  Created by {editingPlan.created_by}
+                </p>
+              )}
+            </div>
+
+            <div className="md:col-span-8">
+              <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
+                <Wand2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                {builderMode === 'edit' ? 'Split Style Label' : 'Load Split Template'}
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {SPLIT_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => handleApplyTemplate(opt.value)}
+                    className={`py-1.5 px-3 rounded-xl text-xs font-bold border transition-all ${
+                      splitType === opt.value
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              {builderMode === 'edit' && (
+                <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1.5">
+                  Updating the split label keeps all your existing days and workout logs intact.
+                </p>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
-      {/* Mode Switcher + Plan Metadata Controls */}
-      <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-5">
-        {/* Top Row: Edit Existing vs Create New + Roll Over */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
-          <div className="inline-flex p-1 rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 self-start">
-            <button
-              type="button"
-              disabled={!activeRecipientPlan}
-              onClick={() => handleSwitchBuilderMode('edit')}
-              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                builderMode === 'edit'
-                  ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed'
-              }`}
-            >
-              <Edit3 className="w-3.5 h-3.5" />
-              Edit Existing Plan
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSwitchBuilderMode('create')}
-              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-                builderMode === 'create'
-                  ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              Create New Plan
-            </button>
-          </div>
+      {/* Day Filter & Focus Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+          <button
+            type="button"
+            onClick={() => setFocusedDayIndex(null)}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap border transition-all ${
+              focusedDayIndex === null
+                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white shadow-xs'
+                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            All Days ({days.length})
+          </button>
 
-          {builderMode === 'edit' && editingPlan && (
-            <div className="flex items-center gap-3 flex-wrap">
-              <span
-                className={`px-2.5 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider border ${
-                  editingPlan.status === 'completed'
-                    ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                    : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+          {days.map((d) => {
+            const stats = computeDayStats(d)
+            const isFocused = focusedDayIndex === d.dayIndex
+            return (
+              <button
+                key={d.dayIndex}
+                type="button"
+                onClick={() => {
+                  setFocusedDayIndex(isFocused ? null : d.dayIndex)
+                  setCollapsedDays((prev) => ({ ...prev, [d.dayIndex]: false }))
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap border transition-all ${
+                  isFocused
+                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700'
                 }`}
               >
-                {editingPlan.status === 'completed' ? '✓ Completed' : 'Active Plan'}
-              </span>
-              <button
-                type="button"
-                onClick={handleRolloverPlan}
-                disabled={rollingOver}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-emerald-600 dark:bg-slate-800 dark:hover:bg-emerald-600 disabled:opacity-50 text-white font-bold text-xs shadow-xs transition-all"
-              >
-                <Copy className="w-3.5 h-3.5" />
-                {rollingOver ? 'Rolling Over...' : 'Roll Over to Next Week'}
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Week Start & Split Controls */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-2 flex items-center gap-2">
-              <Calendar className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              Week Starting Date (Monday)
-            </label>
-            <input
-              type="date"
-              value={weekStart}
-              onChange={(e) => setWeekStart(e.target.value)}
-              className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-sm font-medium focus:border-emerald-500 focus:bg-white dark:focus:bg-slate-700 outline-none"
-            />
-            {builderMode === 'edit' && editingPlan?.created_by && (
-              <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1.5 font-mono">
-                Created by: {editingPlan.created_by}
-                {editingPlan.updated_by ? ` • Updated by: ${editingPlan.updated_by}` : ''}
-              </p>
-            )}
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-2 flex items-center gap-2">
-              <Wand2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              {builderMode === 'edit' ? 'Split Style Label' : 'Load Split Template'}
-            </label>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
-              {SPLIT_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => handleApplyTemplate(opt.value)}
-                  className={`py-2 px-3 rounded-xl text-xs font-bold border transition-all truncate ${
-                    splitType === opt.value
-                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                      : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
+                <span
+                  className={`font-mono text-[10px] font-extrabold ${
+                    isFocused ? 'text-emerald-100' : 'text-emerald-600 dark:text-emerald-400'
                   }`}
                 >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-            {builderMode === 'edit' && (
-              <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1.5">
-                Changing split style updates the plan label without overwriting your days. To start fresh from a template, switch to &ldquo;Create New Plan&rdquo;.
-              </p>
-            )}
-          </div>
+                  #{d.dayIndex}
+                </span>
+                <span className="max-w-[120px] truncate">{d.dayLabel}</span>
+                <span
+                  className={`text-[10px] font-mono ${
+                    isFocused ? 'text-emerald-100' : 'text-slate-400 dark:text-slate-500'
+                  }`}
+                >
+                  · {stats.exerciseCount}
+                </span>
+              </button>
+            )
+          })}
         </div>
-      </div>
 
-      {/* Days & Exercises Builder */}
-      <div className="space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h2 className="text-xl font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <Dumbbell className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-              Training Days ({days.length})
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Drag &amp; drop blocks to reorder within or across days, use arrows, or link adjacent movements into supersets.
-            </p>
-          </div>
+        <div className="flex items-center gap-2 flex-shrink-0 self-end sm:self-auto">
+          {focusedDayIndex === null && days.length > 1 && (
+            <button
+              type="button"
+              onClick={handleToggleCollapseAll}
+              className="px-2.5 py-1.5 rounded-xl text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              {allCollapsed ? 'Expand All' : 'Collapse All'}
+            </button>
+          )}
           <button
             type="button"
             onClick={handleAddDay}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-emerald-700 dark:text-emerald-400 border border-slate-200 dark:border-slate-700 shadow-xs transition-all self-start sm:self-auto"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-900 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-800 shadow-2xs transition-all"
           >
-            <Plus className="w-4 h-4" /> Add Day
+            <Plus className="w-3.5 h-3.5" /> Add Day
           </button>
         </div>
+      </div>
 
+      {/* Days & Exercises Canvas */}
+      <div className="space-y-4">
         {days.length === 0 ? (
           <div className="p-12 text-center bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 space-y-3 shadow-xs">
             <Layers className="w-10 h-10 mx-auto text-emerald-600 dark:text-emerald-400 opacity-80" />
@@ -1178,556 +1288,222 @@ export function PlanBuilder() {
             </button>
           </div>
         ) : (
-          days.map((day) => (
-            <div
-              key={day.dayIndex}
-              onDragOver={(e) => handleDayContainerDragOver(e, day.dayIndex)}
-              className={`rounded-3xl bg-white dark:bg-slate-900 border shadow-xs transition-all ${
-                dragOverTarget?.dayIndex === day.dayIndex && dragOverTarget?.isEndZone
-                  ? 'border-emerald-500 ring-2 ring-emerald-500/30'
-                  : 'border-slate-200 dark:border-slate-800'
-              }`}
-            >
-              {/* Day Header */}
-              <div className="p-4 sm:p-5 bg-slate-50/80 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-t-3xl">
-                <div className="flex items-center gap-3 flex-1 min-w-0">
-                  <span className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 font-extrabold text-xs flex items-center justify-center flex-shrink-0">
-                    #{day.dayIndex}
-                  </span>
-                  <input
-                    type="text"
-                    value={day.dayLabel}
-                    onChange={(e) => handleDayLabelChange(day.dayIndex, e.target.value)}
-                    placeholder="e.g. Push Day"
-                    className="bg-transparent text-lg font-bold text-slate-900 dark:text-white border-b border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-emerald-500 outline-none px-1 py-0.5 max-w-md w-full transition-all"
-                  />
-                  <span className="text-xs font-semibold text-slate-400 dark:text-slate-500 whitespace-nowrap hidden sm:inline">
-                    ({day.exercises.length} movement{day.exercises.length === 1 ? '' : 's'})
-                  </span>
-                </div>
+          visibleDays.map((day) => {
+            const stats = computeDayStats(day)
+            const isCollapsed = focusedDayIndex === null && Boolean(collapsedDays[day.dayIndex])
+            const dayBlocks = buildDayBlocks(toSupersetAdapters(day.exercises))
+            const isDropHighlighted =
+              dragOverTarget?.dayIndex === day.dayIndex && dragOverTarget?.isEndZone
 
-                <div className="flex items-center gap-2 self-end sm:self-auto flex-shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => handleAddExerciseToDay(day.dayIndex)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 shadow-xs transition-all"
-                  >
-                    <Plus className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> Add
-                    Exercise
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveDay(day.dayIndex)}
-                    title="Delete Day"
-                    className="p-1.5 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl transition-colors"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
+            return (
+              <div
+                key={day.dayIndex}
+                onDragOver={(e) => handleDayContainerDragOver(e, day.dayIndex)}
+                onDrop={(e) => {
+                  if (isCollapsed) {
+                    handleDayContainerDrop(e, day.dayIndex, dayBlocks.length)
+                  }
+                }}
+                className={`rounded-2xl bg-white dark:bg-slate-900 border shadow-xs transition-all ${
+                  isDropHighlighted
+                    ? 'border-emerald-500 ring-2 ring-emerald-500/30'
+                    : 'border-slate-200/90 dark:border-slate-800'
+                }`}
+              >
+                {/* Day Card Header */}
+                <div
+                  className={`px-4 py-3.5 bg-slate-50/70 dark:bg-slate-800/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                    isCollapsed
+                      ? 'rounded-2xl'
+                      : 'rounded-t-2xl border-b border-slate-200/80 dark:border-slate-800'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                    {focusedDayIndex === null && (
+                      <button
+                        type="button"
+                        onClick={() => toggleDayCollapse(day.dayIndex)}
+                        title={isCollapsed ? 'Expand day' : 'Collapse day'}
+                        className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-700/60 transition-colors flex-shrink-0"
+                      >
+                        {isCollapsed ? (
+                          <ChevronRight className="w-4 h-4" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4" />
+                        )}
+                      </button>
+                    )}
 
-              {/* Exercises for this Day */}
-              <div className="p-4 sm:p-5 space-y-3">
-                {day.exercises.length === 0 ? (
-                  <div
-                    onDragOver={(e) => handleDayContainerDragOver(e, day.dayIndex)}
-                    onDrop={(e) => handleDayContainerDrop(e, day.dayIndex, 0)}
-                    className={`p-8 text-center rounded-2xl border-2 border-dashed transition-all space-y-2 ${
-                      dragOverTarget?.dayIndex === day.dayIndex && dragOverTarget?.isEndZone
-                        ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200'
-                        : 'bg-slate-50/50 dark:bg-slate-800/30 border-slate-200 dark:border-slate-700/80 text-slate-400 dark:text-slate-500'
-                    }`}
-                  >
-                    <p className="text-xs font-medium">
-                      {draggedBlock
-                        ? `Drop ${draggedBlock.label} here into ${day.dayLabel}`
-                        : 'No exercises added to this day yet. Click "Add Exercise" above or drop a movement here.'}
-                    </p>
+                    <span className="px-2 py-0.5 rounded-lg bg-emerald-100/80 dark:bg-emerald-950/80 border border-emerald-200/80 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 font-mono font-extrabold text-xs flex-shrink-0">
+                      D{day.dayIndex}
+                    </span>
+
+                    <input
+                      type="text"
+                      value={day.dayLabel}
+                      onChange={(e) => handleDayLabelChange(day.dayIndex, e.target.value)}
+                      placeholder={`Day ${day.dayIndex}`}
+                      className="bg-transparent text-base font-extrabold text-slate-900 dark:text-white border-b border-transparent hover:border-slate-300 dark:hover:border-slate-600 focus:border-emerald-500 outline-none px-1 py-0.5 flex-1 min-w-[120px] max-w-md transition-all"
+                    />
                   </div>
-                ) : (
-                  (() => {
-                    const dayBlocks = buildDayBlocks(toSupersetAdapters(day.exercises))
 
-                    const renderExerciseRow = (
-                      ex: BuilderExercise,
-                      label: string,
-                      options: {
-                        isInSuperset: boolean
-                        blockIndex: number
-                        totalBlocks: number
-                        groupId?: string
-                        memberIndex?: number
-                        totalMembers?: number
-                      }
-                    ) => {
-                      const isLogged = ex.status === 'completed' || Boolean(ex.loggedAt)
-
-                      return (
-                        <div
-                          key={ex.tempId}
-                          className={`p-4 rounded-2xl border space-y-3 ${
-                            options.isInSuperset
-                              ? 'bg-white dark:bg-slate-900 border-indigo-200/80 dark:border-indigo-900/70'
-                              : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700'
+                  {/* Day Summary Pills & Actions */}
+                  <div className="flex items-center gap-2 flex-wrap self-end sm:self-auto flex-shrink-0">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-1">
+                      <span>{stats.exerciseCount} mvts</span>
+                      {stats.totalSets > 0 && (
+                        <>
+                          <span className="text-slate-300 dark:text-slate-700">·</span>
+                          <span>{stats.totalSets} sets</span>
+                        </>
+                      )}
+                      {stats.supersetCount > 0 && (
+                        <>
+                          <span className="text-slate-300 dark:text-slate-700">·</span>
+                          <span className="text-indigo-600 dark:text-indigo-400">
+                            {stats.supersetCount} SS
+                          </span>
+                        </>
+                      )}
+                      {builderMode === 'edit' && stats.exerciseCount > 0 && (
+                        <span
+                          className={`ml-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            stats.loggedCount === stats.exerciseCount
+                              ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300'
+                              : 'bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
                           }`}
                         >
-                          {/* Top meta badges (Edit Mode log status, cardio tag, move-to-day, YouTube) */}
-                          {(builderMode === 'edit' || days.length > 1 || ex.exerciseType === 'cardio') && (
-                            <div className="flex items-center gap-2 flex-wrap">
-                              {!options.isInSuperset && (
-                                <span
-                                  className="cursor-grab active:cursor-grabbing text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 -ml-1 p-0.5 rounded"
-                                  title="Drag to reorder within day or move across days"
-                                >
-                                  <GripVertical className="w-4 h-4" />
-                                </span>
-                              )}
+                          {stats.loggedCount}/{stats.exerciseCount} logged
+                        </span>
+                      )}
+                    </div>
 
-                              {ex.exerciseType === 'cardio' && (
-                                <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-orange-800 dark:text-orange-300 bg-orange-50 dark:bg-orange-950/60 px-2 py-0.5 rounded border border-orange-200 dark:border-orange-800">
-                                  <Activity className="w-3 h-3" />
-                                  Cardio
-                                </span>
-                              )}
+                    <button
+                      type="button"
+                      onClick={() => handleAddExerciseToDay(day.dayIndex)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-slate-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-300 border border-slate-200 dark:border-slate-700 transition-all"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      Add
+                    </button>
 
-                              {builderMode === 'edit' && ex.plannedExerciseId && (
-                                <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
-                                    isLogged
-                                      ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                                      : 'bg-slate-200/70 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
-                                  }`}
-                                >
-                                  {isLogged ? '✓ Logged' : 'Pending'}
-                                </span>
-                              )}
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveDay(day.dayIndex)}
+                      title="Delete Day"
+                      className="p-1.5 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
 
-                              {days.length > 1 && (
-                                <div className="flex items-center gap-1 ml-auto">
-                                  <span className="text-[10px] uppercase font-bold text-slate-400 dark:text-slate-500">
-                                    Day:
-                                  </span>
-                                  <select
-                                    value={day.dayIndex}
-                                    onChange={(e) => {
-                                      const targetDay = parseInt(e.target.value, 10)
-                                      if (targetDay !== day.dayIndex) {
-                                        handleMoveSingleToDay(day.dayIndex, ex.tempId, targetDay)
-                                      }
-                                    }}
-                                    className="text-[11px] font-semibold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-0.5 text-slate-700 dark:text-slate-300 outline-none focus:border-emerald-500 cursor-pointer"
-                                    title="Move this movement to another day"
-                                  >
-                                    {days.map((d) => (
-                                      <option key={d.dayIndex} value={d.dayIndex}>
-                                        {d.dayLabel} (Day {d.dayIndex})
-                                      </option>
-                                    ))}
-                                  </select>
-                                </div>
-                              )}
+                {/* Collapsed Drag Drop Cue */}
+                {isCollapsed && draggedBlock && isDropHighlighted && (
+                  <div className="px-4 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/40 rounded-b-2xl flex items-center justify-center gap-1.5 border-t border-emerald-200/70 dark:border-emerald-800/70">
+                    <ArrowUpDown className="w-3.5 h-3.5" />
+                    Drop {draggedBlock.label} into {day.dayLabel}
+                  </div>
+                )}
 
-                              {ex.youtubeUrl && (
-                                <a
-                                  href={ex.youtubeUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="text-slate-400 hover:text-rose-500 dark:hover:text-rose-400 transition-colors"
-                                  title="Watch form tutorial"
-                                >
-                                  <ExternalLink className="w-3.5 h-3.5" />
-                                </a>
-                              )}
-                            </div>
-                          )}
+                {/* Expanded Day Body */}
+                {!isCollapsed && (
+                  <div>
+                    {day.exercises.length === 0 ? (
+                      <div
+                        onDragOver={(e) => handleDayContainerDragOver(e, day.dayIndex)}
+                        onDrop={(e) => handleDayContainerDrop(e, day.dayIndex, 0)}
+                        className={`m-3 p-8 text-center rounded-xl border-2 border-dashed transition-all space-y-2 ${
+                          isDropHighlighted
+                            ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200'
+                            : 'bg-slate-50/50 dark:bg-slate-800/20 border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500'
+                        }`}
+                      >
+                        <p className="text-xs font-medium">
+                          {draggedBlock
+                            ? `Drop ${draggedBlock.label} here into ${day.dayLabel}`
+                            : 'No movements scheduled for this day yet. Click "+ Add" above or drop a movement here.'}
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        {/* Quiet Desktop Column Header Strip */}
+                        <div className="hidden lg:grid lg:grid-cols-[minmax(0,1fr)_272px_76px_156px] gap-3 px-4 py-2 bg-slate-50/40 dark:bg-slate-900/60 border-b border-slate-100 dark:border-slate-800/80 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 select-none">
+                          <span className="pl-7">Movement</span>
+                          <span>Targets (Sets × Reps · Load / Cardio)</span>
+                          <span className="text-center">Rest</span>
+                          <span className="text-right">Actions</span>
+                        </div>
 
-                          {/* Main Row: Label + Combobox + Targets + Controls */}
-                          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                            <div className="flex items-center gap-2 flex-1 min-w-0">
-                              <span
-                                className={`text-xs font-mono font-bold flex-shrink-0 ${
-                                  options.isInSuperset
-                                    ? 'px-1.5 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950/90 text-indigo-700 dark:text-indigo-300'
-                                    : 'text-slate-400 dark:text-slate-500 w-5'
-                                }`}
-                              >
-                                {label}
-                              </span>
-                              <ExerciseCombobox
-                                exercises={exercisesList}
-                                selectedExerciseId={ex.exerciseId}
-                                selectedExerciseName={ex.exerciseName}
-                                placeholder={
-                                  ex.exerciseName ? `e.g. ${ex.exerciseName}` : 'e.g. Bench Press'
-                                }
-                                onSelect={(chosen) =>
-                                  handleSelectExercise(day.dayIndex, ex.tempId, chosen)
-                                }
-                                className="w-full sm:max-w-xs"
-                              />
-                            </div>
+                        {/* Clean Divider List of Blocks */}
+                        <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                          {dayBlocks.map((block, bIdx) => {
+                            const isDragged =
+                              draggedBlock?.dayIndex === day.dayIndex &&
+                              draggedBlock?.blockIndex === bIdx
+                            const isOverBefore =
+                              dragOverTarget?.dayIndex === day.dayIndex &&
+                              dragOverTarget?.blockIndex === bIdx &&
+                              !dragOverTarget?.isEndZone
 
-                            <div className="flex flex-wrap items-center gap-2.5">
-                              {ex.exerciseType === 'cardio' ? (
-                                <>
-                                  <div className="flex items-center gap-1.5">
-                                    <label className="text-[11px] font-bold text-orange-600 dark:text-orange-400 uppercase">
-                                      Min:
-                                    </label>
-                                    <input
-                                      type="number"
-                                      min="1"
-                                      value={ex.targetDurationMinutes ?? ''}
-                                      onChange={(e) =>
-                                        handleUpdateExercise(
-                                          day.dayIndex,
-                                          ex.tempId,
-                                          'targetDurationMinutes',
-                                          parsePositiveIntInput(e.target.value)
-                                        )
-                                      }
-                                      placeholder="20"
-                                      className="w-16 px-2 py-1 bg-white dark:bg-slate-800 border border-orange-300 dark:border-orange-800 rounded-lg text-xs font-mono text-center text-slate-900 dark:text-white font-bold shadow-2xs"
-                                    />
-                                  </div>
-
-                                  <div className="flex items-center gap-1.5">
-                                    <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
-                                      Km:
-                                    </label>
-                                    <input
-                                      type="number"
-                                      min="0"
-                                      step="0.1"
-                                      value={ex.targetDistanceKm ?? ''}
-                                      onChange={(e) =>
-                                        handleUpdateExercise(
-                                          day.dayIndex,
-                                          ex.tempId,
-                                          'targetDistanceKm',
-                                          parseNonNegativeDecimalInput(e.target.value)
-                                        )
-                                      }
-                                      placeholder="opt"
-                                      className="w-16 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-center text-slate-900 dark:text-white placeholder-slate-400 font-bold shadow-2xs"
-                                    />
-                                  </div>
-
-                                  <div className="flex items-center gap-1.5">
-                                    <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
-                                      Pace/Zone:
-                                    </label>
-                                    <input
-                                      type="text"
-                                      value={ex.targetIntensity ?? ''}
-                                      onChange={(e) =>
-                                        handleUpdateExercise(
-                                          day.dayIndex,
-                                          ex.tempId,
-                                          'targetIntensity',
-                                          e.target.value
-                                        )
-                                      }
-                                      placeholder="e.g. Zone 2"
-                                      className="w-28 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs text-slate-900 dark:text-white placeholder-slate-400 font-medium shadow-2xs"
-                                    />
-                                  </div>
-                                </>
-                              ) : (
-                                <>
-                                  <div className="flex items-center gap-1.5">
-                                    <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
-                                      Sets:
-                                    </label>
-                                    <input
-                                      type="number"
-                                      min="1"
-                                      max="15"
-                                      value={ex.targetSets}
-                                      onChange={(e) =>
-                                        handleUpdateExercise(
-                                          day.dayIndex,
-                                          ex.tempId,
-                                          'targetSets',
-                                          parseInt(e.target.value, 10) || 1
-                                        )
-                                      }
-                                      className="w-14 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-center text-slate-900 dark:text-white font-bold shadow-2xs"
-                                    />
-                                  </div>
-
-                                  <div className="flex items-center gap-1.5">
-                                    <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
-                                      Reps:
-                                    </label>
-                                    <input
-                                      type="text"
-                                      value={ex.targetReps}
-                                      onChange={(e) =>
-                                        handleUpdateExercise(
-                                          day.dayIndex,
-                                          ex.tempId,
-                                          'targetReps',
-                                          e.target.value
-                                        )
-                                      }
-                                      placeholder="8-10"
-                                      className="w-20 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-center text-slate-900 dark:text-white font-bold shadow-2xs"
-                                    />
-                                  </div>
-
-                                  <div className="flex items-center gap-1.5">
-                                    <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
-                                      Kg:
-                                    </label>
-                                    <input
-                                      type="number"
-                                      step="0.5"
-                                      value={ex.targetWeightKg}
-                                      onChange={(e) =>
-                                        handleUpdateExercise(
-                                          day.dayIndex,
-                                          ex.tempId,
-                                          'targetWeightKg',
-                                          parseFloat(e.target.value) || 0
-                                        )
-                                      }
-                                      className="w-16 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-center text-emerald-700 dark:text-emerald-400 font-extrabold shadow-2xs"
-                                    />
-                                  </div>
-                                </>
-                              )}
-
-                              {!options.isInSuperset && (
-                                <div className="flex items-center gap-1.5">
-                                  <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">
-                                    Rest(s):
-                                  </label>
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    step="5"
-                                    inputMode="numeric"
-                                    value={ex.restSeconds ?? ''}
-                                    onChange={(e) =>
-                                      handleUpdateRestSeconds(
+                            if (block.type === 'single') {
+                              const ex = block.exercise.raw
+                              return (
+                                <div key={ex.tempId} className="relative">
+                                  {isOverBefore && (
+                                    <div className="h-0.5 bg-emerald-500 shadow-sm shadow-emerald-500/50" />
+                                  )}
+                                  <div
+                                    draggable={true}
+                                    onDragStart={(e) =>
+                                      handleBlockDragStart(
+                                        e,
                                         day.dayIndex,
-                                        ex.tempId,
-                                        parseRestSecondsInput(e.target.value)
+                                        bIdx,
+                                        `"${ex.exerciseName}"`
                                       )
                                     }
-                                    placeholder="opt"
-                                    className="w-16 px-2 py-1 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-center text-slate-900 dark:text-white placeholder-slate-400 font-bold shadow-2xs"
-                                  />
+                                    onDragEnd={handleDragEnd}
+                                    onDragOver={(e) => handleBlockDragOver(e, day.dayIndex, bIdx)}
+                                    onDrop={(e) => handleBlockDrop(e, day.dayIndex, bIdx)}
+                                    className={isDragged ? 'opacity-30 transition-opacity' : ''}
+                                  >
+                                    <PlanBuilderRow
+                                      exercise={ex}
+                                      slotLabel={`${block.slotNumber}.`}
+                                      dayIndex={day.dayIndex}
+                                      allDays={days}
+                                      exercisesList={exercisesList}
+                                      isEditMode={builderMode === 'edit'}
+                                      isInSuperset={false}
+                                      blockIndex={bIdx}
+                                      totalBlocks={dayBlocks.length}
+                                      onSelectExercise={handleSelectExercise}
+                                      onUpdateField={handleUpdateExercise}
+                                      onUpdateRest={handleUpdateRestSeconds}
+                                      onLinkWithNext={handleLinkBlockWithNext}
+                                      onUnlinkFromSuperset={handleUnlinkExercise}
+                                      onMoveBlock={handleMoveBlock}
+                                      onMoveSupersetMember={handleMoveSupersetMember}
+                                      onMoveToDay={handleMoveSingleToDay}
+                                      onRemove={handleRemoveExercise}
+                                    />
+                                  </div>
                                 </div>
-                              )}
-
-                              {/* Row Controls */}
-                              <div className="flex items-center gap-0.5 ml-auto lg:ml-0">
-                                {!options.isInSuperset ? (
-                                  <>
-                                    {options.blockIndex < options.totalBlocks - 1 && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleLinkBlockWithNext(day.dayIndex, options.blockIndex)
-                                        }
-                                        title="Group into superset with next exercise"
-                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 border border-indigo-200 dark:border-indigo-800 transition-colors mr-1"
-                                      >
-                                        <Link2 className="w-3 h-3" />
-                                        <span className="hidden sm:inline">Superset</span>
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      disabled={options.blockIndex === 0}
-                                      onClick={() =>
-                                        handleMoveBlock(
-                                          day.dayIndex,
-                                          options.blockIndex,
-                                          day.dayIndex,
-                                          options.blockIndex - 1
-                                        )
-                                      }
-                                      title="Move up"
-                                      className={`p-1 rounded-lg ${
-                                        options.blockIndex === 0
-                                          ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
-                                          : 'text-slate-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400'
-                                      }`}
-                                    >
-                                      <ChevronUp className="w-4 h-4" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={options.blockIndex === options.totalBlocks - 1}
-                                      onClick={() =>
-                                        handleMoveBlock(
-                                          day.dayIndex,
-                                          options.blockIndex,
-                                          day.dayIndex,
-                                          options.blockIndex + 1
-                                        )
-                                      }
-                                      title="Move down"
-                                      className={`p-1 rounded-lg ${
-                                        options.blockIndex === options.totalBlocks - 1
-                                          ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
-                                          : 'text-slate-500 hover:text-emerald-600 dark:text-slate-400 dark:hover:text-emerald-400'
-                                      }`}
-                                    >
-                                      <ChevronDown className="w-4 h-4" />
-                                    </button>
-                                  </>
-                                ) : (
-                                  <>
-                                    <button
-                                      type="button"
-                                      disabled={(options.memberIndex ?? 0) === 0}
-                                      onClick={() =>
-                                        options.groupId &&
-                                        handleMoveSupersetMember(
-                                          day.dayIndex,
-                                          options.groupId,
-                                          options.memberIndex ?? 0,
-                                          (options.memberIndex ?? 0) - 1
-                                        )
-                                      }
-                                      title="Move up inside superset"
-                                      className={`p-1 rounded-lg ${
-                                        (options.memberIndex ?? 0) === 0
-                                          ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
-                                          : 'text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400'
-                                      }`}
-                                    >
-                                      <ChevronUp className="w-3.5 h-3.5" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={
-                                        (options.memberIndex ?? 0) ===
-                                        (options.totalMembers ?? 1) - 1
-                                      }
-                                      onClick={() =>
-                                        options.groupId &&
-                                        handleMoveSupersetMember(
-                                          day.dayIndex,
-                                          options.groupId,
-                                          options.memberIndex ?? 0,
-                                          (options.memberIndex ?? 0) + 1
-                                        )
-                                      }
-                                      title="Move down inside superset"
-                                      className={`p-1 rounded-lg ${
-                                        (options.memberIndex ?? 0) ===
-                                        (options.totalMembers ?? 1) - 1
-                                          ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
-                                          : 'text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-indigo-400'
-                                      }`}
-                                    >
-                                      <ChevronDown className="w-3.5 h-3.5" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleUnlinkExercise(day.dayIndex, ex.tempId)}
-                                      title="Remove from superset"
-                                      className="p-1 rounded-lg text-slate-400 hover:text-amber-600 dark:hover:text-amber-400"
-                                    >
-                                      <Unlink className="w-3.5 h-3.5" />
-                                    </button>
-                                  </>
-                                )}
-
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveExercise(day.dayIndex, ex.tempId)}
-                                  title="Remove exercise"
-                                  className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 p-1 rounded-lg"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* Coaching Notes */}
-                          <input
-                            type="text"
-                            value={ex.coachingNotes}
-                            onChange={(e) =>
-                              handleUpdateExercise(
-                                day.dayIndex,
-                                ex.tempId,
-                                'coachingNotes',
-                                e.target.value
                               )
                             }
-                            placeholder="Coaching notes / cues (e.g. 2 sec pause at chest, explode up)"
-                            className="w-full px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl text-xs text-slate-700 dark:text-slate-300 placeholder-slate-400 focus:border-emerald-500 outline-none shadow-2xs"
-                          />
 
-                          {/* Athlete Log & Audit Info (Edit Mode) */}
-                          {(ex.actualLog || ex.updatedBy) && (() => {
-                            const activeBodyProfile =
-                              assignTarget === 'client' ? selectedClient : userProfile
-                            const cardioCalorieRes =
-                              ex.exerciseType === 'cardio' && ex.actualLog
-                                ? estimateCardioCaloriesFromLog(
-                                    ex.actualLog,
-                                    activeBodyProfile,
-                                    ex.targetDurationMinutes
-                                  )
-                                : null
+                            // Indigo Superset Container Block
+                            const firstLabel = block.exercises[0]?.subLabel
+                            const lastLabel =
+                              block.exercises[block.exercises.length - 1]?.subLabel
+                            const lastMember =
+                              block.exercises[block.exercises.length - 1]?.exercise.raw
+
                             return (
-                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/70 dark:border-slate-700/70 text-[11px]">
-                                {ex.actualLog ? (
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
-                                      Athlete Log: <span className="font-mono">{ex.actualLog}</span>
-                                    </span>
-                                    {cardioCalorieRes?.status === 'ok' && (
-                                      <span
-                                        title={formatCalorieTooltip(cardioCalorieRes)}
-                                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border border-orange-200/80 dark:border-orange-800/80 tabular-nums"
-                                      >
-                                        <Flame className="w-2.5 h-2.5 text-orange-500 dark:text-orange-400" />
-                                        ~{cardioCalorieRes.calories} kcal
-                                      </span>
-                                    )}
-                                  </div>
-                                ) : (
-                                  <span />
-                                )}
-                                {ex.updatedBy && (
-                                  <span className="text-[10px] text-slate-400 dark:text-slate-500 font-mono">
-                                    Updated by: {ex.updatedBy}
-                                  </span>
-                                )}
-                              </div>
-                            )
-                          })()}
-                        </div>
-                      )
-                    }
-
-                    return (
-                      <>
-                        {dayBlocks.map((block, bIdx) => {
-                          const isDragged =
-                            draggedBlock?.dayIndex === day.dayIndex &&
-                            draggedBlock?.blockIndex === bIdx
-                          const isOverBefore =
-                            dragOverTarget?.dayIndex === day.dayIndex &&
-                            dragOverTarget?.blockIndex === bIdx &&
-                            !dragOverTarget?.isEndZone
-
-                          if (block.type === 'single') {
-                            const ex = block.exercise.raw
-                            return (
-                              <div key={ex.tempId} className="relative">
+                              <div key={block.groupId} className="relative p-2.5 sm:p-3">
                                 {isOverBefore && (
-                                  <div className="h-1 bg-emerald-500 rounded-full mb-1.5 shadow-sm shadow-emerald-500/50 animate-pulse" />
+                                  <div className="h-0.5 bg-indigo-500 rounded-full mb-2 shadow-sm shadow-indigo-500/50" />
                                 )}
                                 <div
                                   draggable={true}
@@ -1736,176 +1512,158 @@ export function PlanBuilder() {
                                       e,
                                       day.dayIndex,
                                       bIdx,
-                                      `"${ex.exerciseName}"`
+                                      `Superset ${firstLabel}–${lastLabel}`
                                     )
                                   }
                                   onDragEnd={handleDragEnd}
                                   onDragOver={(e) => handleBlockDragOver(e, day.dayIndex, bIdx)}
                                   onDrop={(e) => handleBlockDrop(e, day.dayIndex, bIdx)}
-                                  className={isDragged ? 'opacity-30 scale-[0.98] transition-all' : ''}
+                                  className={`rounded-2xl border border-l-4 border-indigo-200/90 dark:border-indigo-800/80 border-l-indigo-500 dark:border-l-indigo-400 bg-indigo-50/35 dark:bg-indigo-950/20 p-2.5 sm:p-3 space-y-1.5 transition-all ${
+                                    isDragged ? 'opacity-30' : ''
+                                  }`}
                                 >
-                                  {renderExerciseRow(ex, `${block.slotNumber}.`, {
-                                    isInSuperset: false,
-                                    blockIndex: bIdx,
-                                    totalBlocks: dayBlocks.length,
-                                  })}
+                                  {/* Superset Header */}
+                                  <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                                    <div className="flex items-center gap-1.5">
+                                      <span
+                                        className="cursor-grab active:cursor-grabbing p-0.5 text-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 rounded"
+                                        title="Drag entire superset within day or onto another day"
+                                      >
+                                        <GripVertical className="w-4 h-4" />
+                                      </span>
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700">
+                                        <Link2 className="w-2.5 h-2.5" />
+                                        Superset {firstLabel}–{lastLabel}
+                                      </span>
+                                    </div>
+
+                                    <div
+                                      className="flex items-center gap-1"
+                                      onMouseDown={(e) => e.stopPropagation()}
+                                    >
+                                      {bIdx < dayBlocks.length - 1 && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleLinkBlockWithNext(day.dayIndex, bIdx)
+                                          }
+                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold text-indigo-700 dark:text-indigo-300 bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-700 transition-colors"
+                                        >
+                                          <Plus className="w-3 h-3" /> Add Next
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        disabled={bIdx === 0}
+                                        onClick={() =>
+                                          handleMoveBlock(day.dayIndex, bIdx, day.dayIndex, bIdx - 1)
+                                        }
+                                        title="Move superset up"
+                                        className="p-1 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                                      >
+                                        <ChevronUp className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={bIdx === dayBlocks.length - 1}
+                                        onClick={() =>
+                                          handleMoveBlock(day.dayIndex, bIdx, day.dayIndex, bIdx + 1)
+                                        }
+                                        title="Move superset down"
+                                        className="p-1 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                                      >
+                                        <ChevronDown className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleUngroupSuperset(day.dayIndex, block.groupId)
+                                        }
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:text-amber-700 dark:hover:text-amber-300 bg-white dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-amber-950/40 border border-slate-200 dark:border-slate-700 transition-colors"
+                                      >
+                                        <Unlink className="w-3 h-3" /> Ungroup
+                                      </button>
+                                    </div>
+                                  </div>
+
+                                  {/* Superset Members + Connectors */}
+                                  <div>
+                                    {block.exercises.map((member, mIdx) => (
+                                      <div key={member.exercise.id}>
+                                        <PlanBuilderRow
+                                          exercise={member.exercise.raw}
+                                          slotLabel={member.subLabel}
+                                          dayIndex={day.dayIndex}
+                                          allDays={days}
+                                          exercisesList={exercisesList}
+                                          isEditMode={builderMode === 'edit'}
+                                          isInSuperset={true}
+                                          blockIndex={bIdx}
+                                          totalBlocks={dayBlocks.length}
+                                          groupId={block.groupId}
+                                          memberIndex={mIdx}
+                                          totalMembers={block.exercises.length}
+                                          onSelectExercise={handleSelectExercise}
+                                          onUpdateField={handleUpdateExercise}
+                                          onUpdateRest={handleUpdateRestSeconds}
+                                          onLinkWithNext={handleLinkBlockWithNext}
+                                          onUnlinkFromSuperset={handleUnlinkExercise}
+                                          onMoveBlock={handleMoveBlock}
+                                          onMoveSupersetMember={handleMoveSupersetMember}
+                                          onMoveToDay={handleMoveSingleToDay}
+                                          onRemove={handleRemoveExercise}
+                                        />
+                                        {mIdx < block.exercises.length - 1 && (
+                                          <SupersetConnector
+                                            editable
+                                            restSeconds={member.exercise.rest_seconds}
+                                            onChangeRest={(secs) =>
+                                              handleUpdateRestSeconds(
+                                                day.dayIndex,
+                                                member.exercise.id,
+                                                secs
+                                              )
+                                            }
+                                          />
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+
+                                  {/* Optional Rest Between Rounds */}
+                                  {lastMember && (
+                                    <div
+                                      className="pt-1 flex items-center justify-end gap-1.5 text-[11px]"
+                                      onMouseDown={(e) => e.stopPropagation()}
+                                    >
+                                      <Clock className="w-3 h-3 text-indigo-500 dark:text-indigo-400" />
+                                      <span className="text-indigo-700 dark:text-indigo-300 font-semibold">
+                                        Rest between rounds:
+                                      </span>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="5"
+                                        inputMode="numeric"
+                                        value={lastMember.restSeconds ?? ''}
+                                        onChange={(e) =>
+                                          handleUpdateRestSeconds(
+                                            day.dayIndex,
+                                            lastMember.tempId,
+                                            parseRestSecondsInput(e.target.value)
+                                          )
+                                        }
+                                        placeholder="opt"
+                                        className="w-14 px-1.5 py-0.5 rounded-lg bg-white dark:bg-slate-800 border border-indigo-200 dark:border-slate-700 text-center font-mono text-[11px] font-bold text-slate-900 dark:text-white placeholder-slate-400 focus:border-indigo-500 outline-none"
+                                      />
+                                      <span className="text-slate-500 dark:text-slate-400">s</span>
+                                    </div>
+                                  )}
                                 </div>
                               </div>
                             )
-                          }
-
-                          const firstLabel = block.exercises[0]?.subLabel
-                          const lastLabel = block.exercises[block.exercises.length - 1]?.subLabel
-                          const lastMember = block.exercises[block.exercises.length - 1]?.exercise.raw
-
-                          return (
-                            <div key={block.groupId} className="relative">
-                              {isOverBefore && (
-                                <div className="h-1 bg-indigo-500 rounded-full mb-1.5 shadow-sm shadow-indigo-500/50 animate-pulse" />
-                              )}
-                              <div
-                                draggable={true}
-                                onDragStart={(e) =>
-                                  handleBlockDragStart(
-                                    e,
-                                    day.dayIndex,
-                                    bIdx,
-                                    `Superset ${firstLabel}–${lastLabel}`
-                                  )
-                                }
-                                onDragEnd={handleDragEnd}
-                                onDragOver={(e) => handleBlockDragOver(e, day.dayIndex, bIdx)}
-                                onDrop={(e) => handleBlockDrop(e, day.dayIndex, bIdx)}
-                                className={`rounded-2xl border-2 border-l-4 border-indigo-200/90 dark:border-indigo-800/80 border-l-indigo-500 dark:border-l-indigo-400 bg-indigo-50/35 dark:bg-indigo-950/20 p-3 sm:p-4 space-y-2 transition-all ${
-                                  isDragged ? 'opacity-30 scale-[0.98]' : ''
-                                }`}
-                              >
-                                {/* Superset Header */}
-                                <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
-                                  <div className="flex items-center gap-2">
-                                    <span
-                                      className="cursor-grab active:cursor-grabbing p-0.5 text-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 rounded"
-                                      title="Drag entire superset within day or across days"
-                                    >
-                                      <GripVertical className="w-4 h-4" />
-                                    </span>
-                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold uppercase tracking-wider bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700">
-                                      <Link2 className="w-3 h-3" />
-                                      Superset {firstLabel}–{lastLabel}
-                                    </span>
-                                  </div>
-
-                                  <div className="flex items-center gap-1.5">
-                                    {bIdx < dayBlocks.length - 1 && (
-                                      <button
-                                        type="button"
-                                        onClick={() => handleLinkBlockWithNext(day.dayIndex, bIdx)}
-                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-indigo-700 dark:text-indigo-300 bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-700 transition-colors"
-                                      >
-                                        <Plus className="w-3 h-3" /> Add Next
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      disabled={bIdx === 0}
-                                      onClick={() =>
-                                        handleMoveBlock(day.dayIndex, bIdx, day.dayIndex, bIdx - 1)
-                                      }
-                                      title="Move superset up"
-                                      className={`p-1 rounded-lg ${
-                                        bIdx === 0
-                                          ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
-                                          : 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-900/50'
-                                      }`}
-                                    >
-                                      <ChevronUp className="w-4 h-4" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={bIdx === dayBlocks.length - 1}
-                                      onClick={() =>
-                                        handleMoveBlock(day.dayIndex, bIdx, day.dayIndex, bIdx + 1)
-                                      }
-                                      title="Move superset down"
-                                      className={`p-1 rounded-lg ${
-                                        bIdx === dayBlocks.length - 1
-                                          ? 'text-slate-300 dark:text-slate-700 cursor-not-allowed'
-                                          : 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-900/50'
-                                      }`}
-                                    >
-                                      <ChevronDown className="w-4 h-4" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        handleUngroupSuperset(day.dayIndex, block.groupId)
-                                      }
-                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:text-amber-700 dark:hover:text-amber-300 bg-white dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-amber-950/40 border border-slate-200 dark:border-slate-700 transition-colors"
-                                    >
-                                      <Unlink className="w-3 h-3" /> Ungroup
-                                    </button>
-                                  </div>
-                                </div>
-
-                                {/* Superset Members + Connectors */}
-                                <div>
-                                  {block.exercises.map((member, mIdx) => (
-                                    <div key={member.exercise.id}>
-                                      {renderExerciseRow(member.exercise.raw, member.subLabel, {
-                                        isInSuperset: true,
-                                        blockIndex: bIdx,
-                                        totalBlocks: dayBlocks.length,
-                                        groupId: block.groupId,
-                                        memberIndex: mIdx,
-                                        totalMembers: block.exercises.length,
-                                      })}
-                                      {mIdx < block.exercises.length - 1 && (
-                                        <SupersetConnector
-                                          editable
-                                          restSeconds={member.exercise.rest_seconds}
-                                          onChangeRest={(secs) =>
-                                            handleUpdateRestSeconds(
-                                              day.dayIndex,
-                                              member.exercise.id,
-                                              secs
-                                            )
-                                          }
-                                        />
-                                      )}
-                                    </div>
-                                  ))}
-                                </div>
-
-                                {/* Optional Rest Between Rounds */}
-                                {lastMember && (
-                                  <div className="pt-1 flex items-center justify-end gap-2 text-xs">
-                                    <Clock className="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400" />
-                                    <span className="text-indigo-700 dark:text-indigo-300 font-semibold">
-                                      Rest between rounds (optional):
-                                    </span>
-                                    <input
-                                      type="number"
-                                      min="0"
-                                      step="5"
-                                      inputMode="numeric"
-                                      value={lastMember.restSeconds ?? ''}
-                                      onChange={(e) =>
-                                        handleUpdateRestSeconds(
-                                          day.dayIndex,
-                                          lastMember.tempId,
-                                          parseRestSecondsInput(e.target.value)
-                                        )
-                                      }
-                                      placeholder="opt"
-                                      className="w-16 px-2 py-1 rounded-lg bg-white dark:bg-slate-800 border border-indigo-200 dark:border-slate-700 text-center font-mono text-xs font-bold text-slate-900 dark:text-white placeholder-slate-400 focus:border-indigo-500 outline-none"
-                                    />
-                                    <span className="text-slate-500 dark:text-slate-400">s</span>
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          )
-                        })}
+                          })}
+                        </div>
 
                         {/* End-of-Day Drop Zone when dragging */}
                         {draggedBlock && (
@@ -1920,47 +1678,57 @@ export function PlanBuilder() {
                               })
                             }}
                             onDrop={(e) => handleDayContainerDrop(e, day.dayIndex, dayBlocks.length)}
-                            className={`mt-2 py-2.5 px-4 rounded-xl border-2 border-dashed text-center transition-all ${
-                              dragOverTarget?.dayIndex === day.dayIndex &&
-                              dragOverTarget?.isEndZone
-                                ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 ring-2 ring-emerald-500/30'
-                                : 'border-slate-300 dark:border-slate-700 text-slate-400 hover:border-slate-400 dark:hover:border-slate-600 bg-slate-50/40 dark:bg-slate-800/20'
+                            className={`m-3 py-2 px-4 rounded-xl border-2 border-dashed text-center transition-all ${
+                              isDropHighlighted
+                                ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                                : 'border-slate-300 dark:border-slate-700 text-slate-400 bg-slate-50/40 dark:bg-slate-800/20'
                             }`}
                           >
                             <p className="text-xs font-semibold flex items-center justify-center gap-1.5">
                               <ArrowUpDown className="w-3.5 h-3.5" />
-                              Drop here to move {draggedBlock.label} to end of {day.dayLabel}
+                              Drop to move {draggedBlock.label} to end of {day.dayLabel}
                             </p>
                           </div>
                         )}
                       </>
-                    )
-                  })()
+                    )}
+                  </div>
                 )}
               </div>
-            </div>
-          ))
+            )
+          })
         )}
       </div>
 
-      {/* Bottom Action Bar */}
-      <div className="flex items-center justify-end gap-4 pt-4 border-t border-slate-200 dark:border-slate-800">
-        <button
-          type="button"
-          onClick={() => navigate(cancelDestination)}
-          className="px-5 py-2.5 rounded-xl text-sm font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-        >
-          Cancel
-        </button>
-        <button
-          type="button"
-          onClick={handlePrimarySubmit}
-          disabled={saving}
-          className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition-all"
-        >
-          <Check className="w-4 h-4 stroke-[3]" />
-          {primaryButtonLabel()}
-        </button>
+      {/* Subtle Footer Summary & Action Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-slate-200/80 dark:border-slate-800">
+        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <Dumbbell className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+          <span>
+            {days.length} training day{days.length === 1 ? '' : 's'} · {totalExercisesCount}{' '}
+            movement{totalExercisesCount === 1 ? '' : 's'} ·{' '}
+            <span className="capitalize">{splitType.replace(/_/g, ' ')}</span>
+          </span>
+        </div>
+
+        <div className="flex items-center gap-3 self-end sm:self-auto">
+          <button
+            type="button"
+            onClick={() => navigate(cancelDestination)}
+            className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={handlePrimarySubmit}
+            disabled={saving}
+            className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs shadow-md shadow-emerald-600/20 transition-all"
+          >
+            <Check className="w-3.5 h-3.5 stroke-[3]" />
+            {primaryButtonLabel()}
+          </button>
+        </div>
       </div>
 
       {/* Confirmation Modal when creating a new plan over an existing active plan */}
@@ -2002,7 +1770,7 @@ export function PlanBuilder() {
               </div>
               <p className="pt-1 text-slate-600 dark:text-slate-400">
                 Creating a new plan for the same week will overwrite it. If you want to modify targets while keeping logged workouts intact, use{' '}
-                <strong className="text-slate-800 dark:text-slate-200">Edit Existing Plan</strong> instead.
+                <strong className="text-slate-800 dark:text-slate-200">Edit Existing</strong> instead.
               </p>
             </div>
 

@@ -56,6 +56,14 @@ export interface PlanProgressSummary {
   lastLoggedAt: string | null
 }
 
+export interface DaySummaryStats {
+  exerciseCount: number
+  totalSets: number
+  cardioCount: number
+  supersetCount: number
+  loggedCount: number
+}
+
 const VALID_SPLIT_TYPES: SplitType[] = [
   'push_pull_legs',
   'upper_lower',
@@ -345,6 +353,67 @@ export function computePlanProgress(
     dayCount: dayIndices.size,
     lastLoggedAt,
   }
+}
+
+export function computeDayStats(day: BuilderDay): DaySummaryStats {
+  const blocks = buildDayBlocks(toSupersetAdapters(day.exercises))
+  const supersetCount = blocks.filter((b) => b.type === 'superset').length
+
+  let totalSets = 0
+  let cardioCount = 0
+  let loggedCount = 0
+
+  for (const ex of day.exercises) {
+    if (ex.exerciseType === 'cardio') {
+      cardioCount++
+    } else {
+      totalSets += Number.isFinite(ex.targetSets) ? Math.max(0, ex.targetSets) : 0
+    }
+    if (ex.status === 'completed' || Boolean(ex.loggedAt)) {
+      loggedCount++
+    }
+  }
+
+  return {
+    exerciseCount: day.exercises.length,
+    totalSets,
+    cardioCount,
+    supersetCount,
+    loggedCount,
+  }
+}
+
+/**
+ * Produces a stable canonical snapshot of editable plan draft fields so the UI
+ * can reliably detect unsaved changes (`isDirty`).
+ */
+export function serializeBuilderDraft(
+  weekStart: string,
+  splitType: SplitType,
+  days: BuilderDay[]
+): string {
+  return JSON.stringify({
+    weekStart,
+    splitType,
+    days: days.map((d) => ({
+      dayIndex: d.dayIndex,
+      dayLabel: d.dayLabel,
+      exercises: d.exercises.map((ex) => ({
+        id: ex.plannedExerciseId ?? null,
+        exerciseId: ex.exerciseId,
+        exerciseType: ex.exerciseType ?? 'strength',
+        targetSets: ex.targetSets,
+        targetReps: ex.targetReps,
+        targetWeightKg: ex.targetWeightKg,
+        targetDurationMinutes: ex.targetDurationMinutes ?? null,
+        targetDistanceKm: ex.targetDistanceKm ?? null,
+        targetIntensity: ex.targetIntensity ?? '',
+        coachingNotes: ex.coachingNotes,
+        supersetGroup: ex.supersetGroup ?? null,
+        restSeconds: ex.restSeconds ?? null,
+      })),
+    })),
+  })
 }
 
 export const SPLIT_TEMPLATES: Record<SplitType, BuilderDay[]> = {
