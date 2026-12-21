@@ -12,6 +12,10 @@ pub struct ClientLookupResponse {
     pub goal: Option<String>,
     pub split_type: Option<String>,
     pub training_days_per_week: Option<i32>,
+    pub height_cm: Option<f32>,
+    pub weight_kg: Option<f32>,
+    pub age: Option<i32>,
+    pub biological_sex: Option<String>,
     pub coach_by: Option<String>,
     pub active_plan: Option<WeeklyPlanWithExercises>,
 }

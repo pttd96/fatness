@@ -15,6 +15,7 @@ import {
   Dumbbell,
   Edit3,
   ExternalLink,
+  Flame,
   GripVertical,
   Layers,
   Link2,
@@ -67,6 +68,10 @@ import {
   parseNonNegativeDecimalInput,
   parsePositiveIntInput,
 } from '../lib/cardioLogParser'
+import {
+  estimateCardioCaloriesFromLog,
+  formatCalorieTooltip,
+} from '../lib/calorieCalculator'
 import { useAuth } from '../hooks/useAuth'
 
 const SPLIT_OPTIONS: { value: SplitType; label: string }[] = [
@@ -80,7 +85,7 @@ const SPLIT_OPTIONS: { value: SplitType; label: string }[] = [
 export function PlanBuilder() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
-  const { isCoach } = useAuth()
+  const { isCoach, userProfile } = useAuth()
 
   // URL query parameters
   const urlMode = searchParams.get('mode') // 'edit' | 'new' | null
@@ -1663,22 +1668,45 @@ export function PlanBuilder() {
                           />
 
                           {/* Athlete Log & Audit Info (Edit Mode) */}
-                          {(ex.actualLog || ex.updatedBy) && (
-                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/70 dark:border-slate-700/70 text-[11px]">
-                              {ex.actualLog ? (
-                                <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
-                                  Athlete Log: <span className="font-mono">{ex.actualLog}</span>
-                                </span>
-                              ) : (
-                                <span />
-                              )}
-                              {ex.updatedBy && (
-                                <span className="text-[10px] text-slate-400 dark:text-slate-500 font-mono">
-                                  Updated by: {ex.updatedBy}
-                                </span>
-                              )}
-                            </div>
-                          )}
+                          {(ex.actualLog || ex.updatedBy) && (() => {
+                            const activeBodyProfile =
+                              assignTarget === 'client' ? selectedClient : userProfile
+                            const cardioCalorieRes =
+                              ex.exerciseType === 'cardio' && ex.actualLog
+                                ? estimateCardioCaloriesFromLog(
+                                    ex.actualLog,
+                                    activeBodyProfile,
+                                    ex.targetDurationMinutes
+                                  )
+                                : null
+                            return (
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/70 dark:border-slate-700/70 text-[11px]">
+                                {ex.actualLog ? (
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                                      Athlete Log: <span className="font-mono">{ex.actualLog}</span>
+                                    </span>
+                                    {cardioCalorieRes?.status === 'ok' && (
+                                      <span
+                                        title={formatCalorieTooltip(cardioCalorieRes)}
+                                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border border-orange-200/80 dark:border-orange-800/80 tabular-nums"
+                                      >
+                                        <Flame className="w-2.5 h-2.5 text-orange-500 dark:text-orange-400" />
+                                        ~{cardioCalorieRes.calories} kcal
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span />
+                                )}
+                                {ex.updatedBy && (
+                                  <span className="text-[10px] text-slate-400 dark:text-slate-500 font-mono">
+                                    Updated by: {ex.updatedBy}
+                                  </span>
+                                )}
+                              </div>
+                            )
+                          })()}
                         </div>
                       )
                     }

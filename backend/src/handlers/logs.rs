@@ -100,10 +100,13 @@ pub fn is_valid_set_log(raw: &str) -> bool {
 /// Validates compact cardio-log strings such as:
 /// - "30 min"
 /// - "5 km"
+/// - "145 bpm"
 /// - "30 min · 5 km"
+/// - "30 min · 145 bpm"
+/// - "30 min · 5 km · 145 bpm"
 /// - "30 min | Zone 2"
-/// - "30 min · 5 km | Incline 12, 5 km/h"
-/// - "Zone 2" (intensity/notes only when duration & distance are omitted)
+/// - "30 min · 5 km · 145 bpm | Incline 12, 5 km/h"
+/// - "Zone 2" (intensity/notes only when duration, distance, & HR are omitted)
 pub fn is_valid_cardio_log(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -121,7 +124,7 @@ pub fn is_valid_cardio_log(raw: &str) -> bool {
         }
     }
 
-    // If no '|' was present and metrics_part doesn't look like min/km segments, allow plain intensity/notes
+    // If no '|' was present and metrics_part doesn't look like min/km/bpm segments, allow plain intensity/notes
     let segments: Vec<&str> = metrics_part
         .split('·')
         .map(str::trim)
@@ -134,6 +137,7 @@ pub fn is_valid_cardio_log(raw: &str) -> bool {
 
     let mut saw_min = false;
     let mut saw_km = false;
+    let mut saw_bpm = false;
     let mut all_valid_metrics = true;
 
     for seg in &segments {
@@ -164,22 +168,37 @@ pub fn is_valid_cardio_log(raw: &str) -> bool {
                     break;
                 }
             }
+        } else if let Some(num_str) = lower.strip_suffix(" bpm") {
+            let token = num_str.trim();
+            if saw_bpm || token.is_empty() || !token.bytes().all(|b| b.is_ascii_digit()) {
+                all_valid_metrics = false;
+                break;
+            }
+            match token.parse::<u32>() {
+                Ok(v) if (30..=250).contains(&v) => saw_bpm = true,
+                _ => {
+                    all_valid_metrics = false;
+                    break;
+                }
+            }
         } else {
             all_valid_metrics = false;
             break;
         }
     }
 
-    if all_valid_metrics && (saw_min || saw_km) {
+    if all_valid_metrics && (saw_min || saw_km || saw_bpm) {
         return true;
     }
 
-    // Reject malformed numeric min/km strings (e.g. "-5 min", "0 min", "abc km")
+    // Reject malformed numeric min/km/bpm strings (e.g. "-5 min", "0 min", "abc km", "300 bpm")
     let lower_metrics = metrics_part.to_lowercase();
     if lower_metrics.ends_with(" min")
         || lower_metrics.ends_with(" km")
+        || lower_metrics.ends_with(" bpm")
         || lower_metrics.contains(" min ")
         || lower_metrics.contains(" km ")
+        || lower_metrics.contains(" bpm ")
     {
         return false;
     }
@@ -352,7 +371,7 @@ pub async fn batch_log_exercises(
                 if is_cardio {
                     if !is_valid_cardio_log(log_str) {
                         return Err(AppError::BadRequest(format!(
-                            "Invalid cardio log format '{}'. Expected e.g. '30 min', '30 min · 5 km', or '30 min · 5 km | Zone 2'",
+                            "Invalid cardio log format '{}'. Expected e.g. '30 min', '30 min · 145 bpm', or '30 min · 5 km · 145 bpm | Zone 2'",
                             log_str
                         )));
                     }
@@ -570,9 +589,13 @@ mod tests {
         assert!(is_valid_cardio_log("5 km"));
         assert!(is_valid_cardio_log("5.25 km"));
         assert!(is_valid_cardio_log("0 km"));
+        assert!(is_valid_cardio_log("145 bpm"));
         assert!(is_valid_cardio_log("30 min · 5 km"));
+        assert!(is_valid_cardio_log("30 min · 145 bpm"));
+        assert!(is_valid_cardio_log("30 min · 5 km · 145 bpm"));
         assert!(is_valid_cardio_log("30 min | Zone 2"));
-        assert!(is_valid_cardio_log("30 min · 5.2 km | Incline 12, 5 km/h"));
+        assert!(is_valid_cardio_log("30 min · 145 bpm | Zone 2"));
+        assert!(is_valid_cardio_log("30 min · 5.2 km · 152 bpm | Incline 12, 5 km/h"));
         assert!(is_valid_cardio_log("Zone 2"));
     }
 
@@ -585,5 +608,12 @@ mod tests {
         assert!(!is_valid_cardio_log("30 min | "));
         assert!(!is_valid_cardio_log("abc km"));
         assert!(!is_valid_cardio_log("30 min · 20 min"));
+        assert!(!is_valid_cardio_log("0 bpm"));
+        assert!(!is_valid_cardio_log("29 bpm"));
+        assert!(!is_valid_cardio_log("251 bpm"));
+        assert!(!is_valid_cardio_log("-120 bpm"));
+        assert!(!is_valid_cardio_log("145.5 bpm"));
+        assert!(!is_valid_cardio_log("abc bpm"));
+        assert!(!is_valid_cardio_log("30 min · 140 bpm · 150 bpm"));
     }
 }

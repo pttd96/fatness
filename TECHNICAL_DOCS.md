@@ -207,6 +207,10 @@ erDiagram
         varchar goal "strength, hypertrophy, endurance, general"
         varchar split_type "push_pull_legs, upper_lower, bro_split, full_body"
         int training_days_per_week
+        real height_cm "optional height in cm (50-300)"
+        real weight_kg "optional weight in kg (20-500)"
+        int age "optional age in years (10-120)"
+        text biological_sex "optional: male, female"
         jsonb preferences
         timestamptz created_at
         timestamptz updated_at
@@ -251,7 +255,7 @@ erDiagram
         real target_distance_km "optional cardio distance in km"
         text target_intensity "optional cardio pace/incline/HR zone"
         text coaching_notes
-        text actual_log "e.g. Set 1: 10x80kg"
+        text actual_log "strength: 3x10x50; cardio: 30 min · 5 km · 145 bpm | Zone 2"
         timestamptz logged_at
         varchar status "active, completed"
         varchar created_by "creator email"

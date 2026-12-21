@@ -3,8 +3,12 @@ import { normalizeNumberToken } from './setLogParser.ts'
 export interface CardioLogDraft {
   durationMinutes: string
   distanceKm: string
+  avgHeartRateBpm: string
   intensity: string
 }
+
+export const MIN_HEART_RATE_BPM = 30
+export const MAX_HEART_RATE_BPM = 250
 
 export interface CardioPlannedDefaults {
   targetDurationMinutes?: number | null
@@ -31,6 +35,21 @@ export function parseNonNegativeDecimalInput(raw: string): number | null {
   if (trimmed === '') return null
   const parsed = Number.parseFloat(trimmed)
   if (!Number.isFinite(parsed) || parsed < 0) return null
+  return parsed
+}
+
+export function parseHeartRateInput(raw: string | null | undefined): number | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed)) return null
+  const parsed = Number.parseInt(trimmed, 10)
+  if (
+    !Number.isFinite(parsed) ||
+    parsed < MIN_HEART_RATE_BPM ||
+    parsed > MAX_HEART_RATE_BPM
+  ) {
+    return null
+  }
   return parsed
 }
 
@@ -70,9 +89,12 @@ export function formatCardioTargetSummary(
  * Serializes cardio log inputs into compact, human-readable format:
  * - "30 min"
  * - "30 min · 5 km"
+ * - "30 min · 145 bpm"
+ * - "30 min · 5 km · 145 bpm"
  * - "30 min | Zone 2"
- * - "30 min · 5 km | Incline 12, 5 km/h"
- * Blank inputs fall back to planned defaults ("Blank = as planned").
+ * - "30 min · 5 km · 145 bpm | Incline 12, 5 km/h"
+ * Blank duration/distance/intensity inputs fall back to planned defaults ("Blank = as planned").
+ * Heart rate is an actual measurement and is only included when explicitly entered.
  */
 export function formatCardioLog(
   draft: CardioLogDraft,
@@ -104,6 +126,8 @@ export function formatCardioLog(
     resolvedDistance = defaults.targetDistanceKm
   }
 
+  const resolvedHr = parseHeartRateInput(draft.avgHeartRateBpm)
+
   const intensityInput = draft.intensity.trim()
   const resolvedIntensity =
     intensityInput !== '' ? intensityInput : defaults.targetIntensity?.trim() || ''
@@ -114,6 +138,9 @@ export function formatCardioLog(
   }
   if (resolvedDistance !== null) {
     metricParts.push(`${normalizeNumberToken(resolvedDistance)} km`)
+  }
+  if (resolvedHr !== null) {
+    metricParts.push(`${resolvedHr} bpm`)
   }
 
   if (metricParts.length > 0 && resolvedIntensity) {
@@ -142,6 +169,7 @@ export function parseCardioLog(raw: string | null | undefined): CardioLogDraft |
 
   let durationMinutes = ''
   let distanceKm = ''
+  let avgHeartRateBpm = ''
   let matchedAnyMetric = false
 
   const segments = metricsSide
@@ -162,12 +190,22 @@ export function parseCardioLog(raw: string | null | undefined): CardioLogDraft |
       matchedAnyMetric = true
       continue
     }
+    const bpmMatch = seg.match(/^(\d+)\s*bpm$/i)
+    if (bpmMatch) {
+      const parsedHr = parseHeartRateInput(bpmMatch[1])
+      if (parsedHr !== null) {
+        avgHeartRateBpm = String(parsedHr)
+        matchedAnyMetric = true
+      }
+      continue
+    }
   }
 
   if (matchedAnyMetric) {
     return {
       durationMinutes,
       distanceKm,
+      avgHeartRateBpm,
       intensity: intensitySide,
     }
   }
@@ -177,6 +215,7 @@ export function parseCardioLog(raw: string | null | undefined): CardioLogDraft |
     return {
       durationMinutes: '',
       distanceKm: '',
+      avgHeartRateBpm: '',
       intensity: trimmed,
     }
   }
@@ -194,6 +233,7 @@ export function buildInitialCardioDraft(actualLog: string | null | undefined): C
   return {
     durationMinutes: '',
     distanceKm: '',
+    avgHeartRateBpm: '',
     intensity: '',
   }
 }

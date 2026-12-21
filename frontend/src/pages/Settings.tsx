@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react'
-import { Check, Flame, Save, Settings as SettingsIcon, User } from 'lucide-react'
+import { Activity, Check, Flame, Save, Settings as SettingsIcon, User } from 'lucide-react'
 import { api } from '../lib/api'
-import type { FitnessLevel, Goal, SplitType } from '../types'
+import { calculateBmi, estimateVo2MaxJackson } from '../lib/calorieCalculator'
+import type { BiologicalSex, FitnessLevel, Goal, SplitType } from '../types'
 import { useAuth } from '../hooks/useAuth'
 
 export function Settings() {
@@ -11,6 +12,10 @@ export function Settings() {
   const [goal, setGoal] = useState<Goal>('hypertrophy')
   const [splitType, setSplitType] = useState<SplitType>('push_pull_legs')
   const [trainingDays, setTrainingDays] = useState(4)
+  const [heightCm, setHeightCm] = useState('')
+  const [weightKg, setWeightKg] = useState('')
+  const [age, setAge] = useState('')
+  const [biologicalSex, setBiologicalSex] = useState<BiologicalSex | ''>('')
   const [coachEmail, setCoachEmail] = useState('')
   const [equipmentNotes, setEquipmentNotes] = useState('Full commercial gym with barbells, dumbbells, cables')
   const [saving, setSaving] = useState(false)
@@ -26,6 +31,14 @@ export function Settings() {
           setGoal(profile.goal || 'hypertrophy')
           setSplitType(profile.split_type || 'push_pull_legs')
           setTrainingDays(profile.training_days_per_week || 4)
+          setHeightCm(profile.height_cm != null ? String(profile.height_cm) : '')
+          setWeightKg(profile.weight_kg != null ? String(profile.weight_kg) : '')
+          setAge(profile.age != null ? String(profile.age) : '')
+          setBiologicalSex(
+            profile.biological_sex === 'male' || profile.biological_sex === 'female'
+              ? profile.biological_sex
+              : ''
+          )
           setCoachEmail(profile.coach_by || '')
           if (profile.preferences?.equipment) {
             setEquipmentNotes(profile.preferences.equipment)
@@ -38,8 +51,54 @@ export function Settings() {
     load()
   }, [])
 
+  const parsedHeight = heightCm.trim() === '' ? null : Number.parseFloat(heightCm)
+  const parsedWeight = weightKg.trim() === '' ? null : Number.parseFloat(weightKg)
+  const parsedAge = age.trim() === '' ? null : Number.parseInt(age, 10)
+  const validHeight =
+    parsedHeight !== null && Number.isFinite(parsedHeight) && parsedHeight >= 50 && parsedHeight <= 300
+      ? parsedHeight
+      : null
+  const validWeight =
+    parsedWeight !== null && Number.isFinite(parsedWeight) && parsedWeight >= 20 && parsedWeight <= 500
+      ? parsedWeight
+      : null
+  const validAge =
+    parsedAge !== null && Number.isFinite(parsedAge) && parsedAge >= 10 && parsedAge <= 120
+      ? parsedAge
+      : null
+
+  const liveBmi = calculateBmi(validWeight, validHeight)
+  const liveVo2Max =
+    validWeight !== null &&
+    validHeight !== null &&
+    validAge !== null &&
+    (biologicalSex === 'male' || biologicalSex === 'female')
+      ? estimateVo2MaxJackson({
+          weightKg: validWeight,
+          heightCm: validHeight,
+          age: validAge,
+          biologicalSex,
+          fitnessLevel,
+          trainingDaysPerWeek: trainingDays,
+        })
+      : null
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
+
+    if (heightCm.trim() !== '' && validHeight === null) {
+      alert('Height must be between 50 and 300 cm.')
+      return
+    }
+    if (weightKg.trim() !== '' && validWeight === null) {
+      alert('Weight must be between 20 and 500 kg.')
+      return
+    }
+    if (age.trim() !== '' && validAge === null) {
+      alert('Age must be between 10 and 120 years.')
+      return
+    }
+
     setSaving(true)
     try {
       await api.profile.update({
@@ -48,6 +107,10 @@ export function Settings() {
         goal,
         split_type: splitType,
         training_days_per_week: trainingDays,
+        height_cm: validHeight,
+        weight_kg: validWeight,
+        age: validAge,
+        biological_sex: biologicalSex === '' ? null : biologicalSex,
         coach_by: coachEmail.trim() ? coachEmail.trim().toLowerCase() : '',
         preferences: { equipment: equipmentNotes },
       })
@@ -128,6 +191,105 @@ export function Settings() {
               </p>
             </div>
           </div>
+        </div>
+
+        <div className="p-6 sm:p-7 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-5">
+          <div className="space-y-1">
+            <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Activity className="w-4 h-4 text-orange-500 dark:text-orange-400" /> Body Metrics
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Used with logged average heart rate to estimate cardio calories burned via Keytel (2005) + Jackson non-exercise VO₂max.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-2">
+                Height (cm)
+              </label>
+              <input
+                type="number"
+                inputMode="decimal"
+                step="0.5"
+                min="50"
+                max="300"
+                value={heightCm}
+                onChange={(e) => setHeightCm(e.target.value)}
+                placeholder="e.g. 175"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 text-sm font-medium focus:border-emerald-500 focus:bg-white dark:focus:bg-slate-700 outline-none tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-2">
+                Weight (kg)
+              </label>
+              <input
+                type="number"
+                inputMode="decimal"
+                step="0.1"
+                min="20"
+                max="500"
+                value={weightKg}
+                onChange={(e) => setWeightKg(e.target.value)}
+                placeholder="e.g. 72.5"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 text-sm font-medium focus:border-emerald-500 focus:bg-white dark:focus:bg-slate-700 outline-none tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-2">
+                Age (years)
+              </label>
+              <input
+                type="number"
+                inputMode="numeric"
+                step="1"
+                min="10"
+                max="120"
+                value={age}
+                onChange={(e) => setAge(e.target.value)}
+                placeholder="e.g. 28"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 text-sm font-medium focus:border-emerald-500 focus:bg-white dark:focus:bg-slate-700 outline-none tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-2">
+                Biological Sex
+              </label>
+              <select
+                value={biologicalSex}
+                onChange={(e) => setBiologicalSex(e.target.value as BiologicalSex | '')}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-sm font-semibold focus:border-emerald-500 focus:bg-white dark:focus:bg-slate-700 outline-none"
+              >
+                <option value="">Unspecified</option>
+                <option value="male">Male</option>
+                <option value="female">Female</option>
+              </select>
+            </div>
+          </div>
+
+          {(liveBmi !== null || liveVo2Max !== null) && (
+            <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+              {liveBmi !== null && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 font-mono font-semibold tabular-nums">
+                  BMI {liveBmi.toFixed(1)}
+                </span>
+              )}
+              {liveVo2Max !== null ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-orange-50 dark:bg-orange-950/50 text-orange-800 dark:text-orange-300 border border-orange-200 dark:border-orange-800/80 font-medium">
+                  <Flame className="w-3.5 h-3.5 text-orange-500 dark:text-orange-400" />
+                  Est. VO₂max <span className="font-mono font-bold">~{liveVo2Max.toFixed(1)}</span> mL/kg/min · Full accuracy enabled
+                </span>
+              ) : (
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Add age &amp; biological sex for full Keytel + VO₂max calorie accuracy.
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="p-6 sm:p-7 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-5">

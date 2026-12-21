@@ -10,6 +10,8 @@ export type Goal = 'strength' | 'hypertrophy' | 'endurance' | 'general'
 
 export type UserRole = 'CLIENT' | 'COACH'
 
+export type BiologicalSex = 'male' | 'female'
+
 export interface UserProfile {
   id: string
   user_id: string
@@ -20,6 +22,10 @@ export interface UserProfile {
   goal: Goal | null
   split_type: SplitType | null
   training_days_per_week: number | null
+  height_cm?: number | null
+  weight_kg?: number | null
+  age?: number | null
+  biological_sex?: BiologicalSex | null
   coach_by?: string | null
   preferences: Record<string, any>
   created_at: string
@@ -154,6 +160,10 @@ export interface ClientLookupResponse {
   goal: Goal | null
   split_type: SplitType | null
   training_days_per_week: number | null
+  height_cm?: number | null
+  weight_kg?: number | null
+  age?: number | null
+  biological_sex?: BiologicalSex | null
   coach_by?: string | null
   active_plan: WeeklyPlanWithExercises | null
 }

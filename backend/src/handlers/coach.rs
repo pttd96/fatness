@@ -44,7 +44,8 @@ pub async fn list_coach_clients(
     let clients = sqlx::query_as::<_, UserProfile>(
         r#"
         SELECT id, user_id, email, role, display_name, fitness_level, goal, split_type,
-               training_days_per_week, coach_by, preferences, created_at, updated_at
+               training_days_per_week, height_cm, weight_kg, age, biological_sex,
+               coach_by, preferences, created_at, updated_at
         FROM public.user_profiles
         WHERE LOWER(coach_by) = LOWER($1)
         ORDER BY display_name ASC NULLS LAST, email ASC
@@ -102,6 +103,10 @@ pub async fn list_coach_clients(
             goal: client.goal,
             split_type: client.split_type,
             training_days_per_week: client.training_days_per_week,
+            height_cm: client.height_cm,
+            weight_kg: client.weight_kg,
+            age: client.age,
+            biological_sex: client.biological_sex,
             coach_by: client.coach_by,
             active_plan,
         });
@@ -124,7 +129,8 @@ pub async fn lookup_client(
     let mut profile = sqlx::query_as::<_, UserProfile>(
         r#"
         SELECT id, user_id, email, role, display_name, fitness_level, goal, split_type,
-               training_days_per_week, coach_by, preferences, created_at, updated_at
+               training_days_per_week, height_cm, weight_kg, age, biological_sex,
+               coach_by, preferences, created_at, updated_at
         FROM public.user_profiles
         WHERE LOWER(email) = LOWER($1)
         LIMIT 1
@@ -153,7 +159,8 @@ pub async fn lookup_client(
                 VALUES ($1, $2, 'CLIENT', 'intermediate', 'hypertrophy', 'push_pull_legs', 4, NULL, '{}', now(), now())
                 ON CONFLICT (user_id) DO UPDATE SET email = EXCLUDED.email
                 RETURNING id, user_id, email, role, display_name, fitness_level, goal, split_type,
-                          training_days_per_week, coach_by, preferences, created_at, updated_at
+                          training_days_per_week, height_cm, weight_kg, age, biological_sex,
+                          coach_by, preferences, created_at, updated_at
                 "#,
             )
             .bind(user_id)
@@ -215,6 +222,10 @@ pub async fn lookup_client(
         goal: client.goal,
         split_type: client.split_type,
         training_days_per_week: client.training_days_per_week,
+        height_cm: client.height_cm,
+        weight_kg: client.weight_kg,
+        age: client.age,
+        biological_sex: client.biological_sex,
         coach_by: client.coach_by,
         active_plan,
     }))
@@ -991,7 +1002,8 @@ pub async fn get_coach_client(
     let client = sqlx::query_as::<_, UserProfile>(
         r#"
         SELECT id, user_id, email, role, display_name, fitness_level, goal, split_type,
-               training_days_per_week, coach_by, preferences, created_at, updated_at
+               training_days_per_week, height_cm, weight_kg, age, biological_sex,
+               coach_by, preferences, created_at, updated_at
         FROM public.user_profiles
         WHERE user_id = $1
         LIMIT 1
@@ -1030,6 +1042,10 @@ pub async fn get_coach_client(
         goal: client.goal,
         split_type: client.split_type,
         training_days_per_week: client.training_days_per_week,
+        height_cm: client.height_cm,
+        weight_kg: client.weight_kg,
+        age: client.age,
+        biological_sex: client.biological_sex,
         coach_by: client.coach_by,
         active_plan,
     }))

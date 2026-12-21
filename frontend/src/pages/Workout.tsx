@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { Link, useParams, useNavigate } from 'react-router-dom'
 import {
   Activity,
   ArrowLeft,
@@ -9,6 +9,8 @@ import {
   ChevronRight,
   Clock,
   Dumbbell,
+  Flame,
+  Heart,
   Info,
   Link2,
   Plus,
@@ -17,6 +19,7 @@ import {
   Youtube,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import { useAuth } from '../hooks/useAuth'
 import { SupersetConnector } from '../components/SupersetConnector'
 import { ExerciseThumbnail } from '../components/ExerciseThumbnail'
 import { resolveExerciseThumbnail } from '../lib/youtube'
@@ -37,8 +40,15 @@ import {
   formatCardioLog,
   formatCardioTargetSummary,
   isCardioExercise,
+  MAX_HEART_RATE_BPM,
+  MIN_HEART_RATE_BPM,
+  parseHeartRateInput,
   type CardioLogDraft,
 } from '../lib/cardioLogParser'
+import {
+  estimateCardioCalories,
+  formatCalorieTooltip,
+} from '../lib/calorieCalculator'
 import type {
   BatchLogExerciseItem,
   PlannedExerciseWithDetails,
@@ -69,6 +79,7 @@ function hydrateDraftState(loadedPlan: WeeklyPlanWithExercises) {
 export function Workout() {
   const { dayIndex } = useParams<{ dayIndex: string }>()
   const navigate = useNavigate()
+  const { userProfile } = useAuth()
 
   const currentDayNum = parseInt(dayIndex || '1', 10)
   const [plan, setPlan] = useState<WeeklyPlanWithExercises | null>(null)
@@ -563,91 +574,190 @@ export function Workout() {
 
                   {/* Logging Area: Cardio Inputs vs Strength Per-Set Table */}
                   {isCardio && cardioDraft ? (
-                    <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 pl-0 sm:pl-7 space-y-2">
-                      <div className="flex flex-wrap items-center gap-2.5 text-xs">
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                            Duration
-                          </span>
-                          <input
-                            type="number"
-                            inputMode="decimal"
-                            step="any"
-                            min="1"
-                            aria-label={`${exercise.exercise_name} duration (minutes)`}
-                            value={cardioDraft.durationMinutes}
-                            onChange={(e) =>
-                              handleCardioFieldChange(exercise, 'durationMinutes', e.target.value)
-                            }
-                            placeholder={
-                              exercise.target_duration_minutes
-                                ? String(exercise.target_duration_minutes)
-                                : '20'
-                            }
-                            className="w-20 px-2 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono text-xs text-center tabular-nums outline-none transition-all"
-                          />
-                          <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
-                            min
-                          </span>
-                        </div>
+                    (() => {
+                      const trimmedDur = cardioDraft.durationMinutes.trim()
+                      const parsedTypedDur =
+                        trimmedDur !== '' ? Number.parseFloat(trimmedDur) : null
+                      const resolvedDurForCalc =
+                        parsedTypedDur !== null &&
+                        Number.isFinite(parsedTypedDur) &&
+                        parsedTypedDur > 0
+                          ? parsedTypedDur
+                          : exercise.target_duration_minutes &&
+                            exercise.target_duration_minutes > 0
+                          ? exercise.target_duration_minutes
+                          : null
 
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                            Distance
-                          </span>
-                          <input
-                            type="number"
-                            inputMode="decimal"
-                            step="0.1"
-                            min="0"
-                            aria-label={`${exercise.exercise_name} distance (km)`}
-                            value={cardioDraft.distanceKm}
-                            onChange={(e) =>
-                              handleCardioFieldChange(exercise, 'distanceKm', e.target.value)
-                            }
-                            placeholder={
-                              exercise.target_distance_km != null
-                                ? normalizeNumberToken(exercise.target_distance_km)
-                                : 'opt'
-                            }
-                            className="w-20 px-2 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono text-xs text-center tabular-nums outline-none transition-all"
-                          />
-                          <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
-                            km
-                          </span>
-                        </div>
+                      const trimmedHr = cardioDraft.avgHeartRateBpm.trim()
+                      const parsedHr = parseHeartRateInput(trimmedHr)
+                      const hasInvalidHr = trimmedHr !== '' && parsedHr === null
 
-                        <div className="flex items-center gap-1.5 flex-1 min-w-[160px]">
-                          <span className="font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex-shrink-0">
-                            Intensity
-                          </span>
-                          <input
-                            type="text"
-                            aria-label={`${exercise.exercise_name} intensity or notes`}
-                            value={cardioDraft.intensity}
-                            onChange={(e) =>
-                              handleCardioFieldChange(exercise, 'intensity', e.target.value)
-                            }
-                            placeholder={
-                              exercise.target_intensity || 'e.g. Zone 2, Incline 12, 5 km/h'
-                            }
-                            className="w-full px-2.5 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 text-xs outline-none transition-all"
-                          />
-                        </div>
-                      </div>
+                      const calorieEstimate = estimateCardioCalories({
+                        durationMinutes: resolvedDurForCalc,
+                        avgHeartRateBpm: parsedHr,
+                        profile: userProfile,
+                      })
+                      const missingWeightOnly =
+                        calorieEstimate.status === 'incomplete' &&
+                        parsedHr !== null &&
+                        resolvedDurForCalc !== null &&
+                        calorieEstimate.missingInputs.includes('weight')
 
-                      <div className="flex items-center justify-end gap-2 text-[11px] text-slate-400 dark:text-slate-500">
-                        <span className="hidden sm:inline">Blank = as planned</span>
-                        {serializedPreview && (
-                          <span
-                            className="font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400"
-                            title="Saved cardio log value when marked Done"
-                          >
-                            {serializedPreview}
-                          </span>
-                        )}
-                      </div>
-                    </div>
+                      return (
+                        <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 pl-0 sm:pl-7 space-y-2">
+                          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                Duration
+                              </span>
+                              <input
+                                type="number"
+                                inputMode="decimal"
+                                step="any"
+                                min="1"
+                                aria-label={`${exercise.exercise_name} duration (minutes)`}
+                                value={cardioDraft.durationMinutes}
+                                onChange={(e) =>
+                                  handleCardioFieldChange(
+                                    exercise,
+                                    'durationMinutes',
+                                    e.target.value
+                                  )
+                                }
+                                placeholder={
+                                  exercise.target_duration_minutes
+                                    ? String(exercise.target_duration_minutes)
+                                    : '20'
+                                }
+                                className="w-20 px-2 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono text-xs text-center tabular-nums outline-none transition-all"
+                              />
+                              <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
+                                min
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                Distance
+                              </span>
+                              <input
+                                type="number"
+                                inputMode="decimal"
+                                step="0.1"
+                                min="0"
+                                aria-label={`${exercise.exercise_name} distance (km)`}
+                                value={cardioDraft.distanceKm}
+                                onChange={(e) =>
+                                  handleCardioFieldChange(exercise, 'distanceKm', e.target.value)
+                                }
+                                placeholder={
+                                  exercise.target_distance_km != null
+                                    ? normalizeNumberToken(exercise.target_distance_km)
+                                    : 'opt'
+                                }
+                                className="w-20 px-2 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono text-xs text-center tabular-nums outline-none transition-all"
+                              />
+                              <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
+                                km
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5">
+                              <span className="inline-flex items-center gap-0.5 font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                <Heart className="w-3 h-3 text-rose-500 dark:text-rose-400" />
+                                Avg HR
+                              </span>
+                              <input
+                                type="number"
+                                inputMode="numeric"
+                                step="1"
+                                min={MIN_HEART_RATE_BPM}
+                                max={MAX_HEART_RATE_BPM}
+                                aria-label={`${exercise.exercise_name} average heart rate (bpm)`}
+                                value={cardioDraft.avgHeartRateBpm}
+                                onChange={(e) =>
+                                  handleCardioFieldChange(
+                                    exercise,
+                                    'avgHeartRateBpm',
+                                    e.target.value
+                                  )
+                                }
+                                placeholder="opt"
+                                className={`w-20 px-2 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 border text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 font-mono text-xs text-center tabular-nums outline-none transition-all ${
+                                  hasInvalidHr
+                                    ? 'border-rose-400 dark:border-rose-600 focus:border-rose-500 focus:ring-2 focus:ring-rose-500/20'
+                                    : 'border-slate-200 dark:border-slate-700 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20'
+                                }`}
+                              />
+                              <span className="text-[11px] text-slate-400 dark:text-slate-500 font-medium">
+                                bpm
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 flex-1 min-w-[160px]">
+                              <span className="font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex-shrink-0">
+                                Intensity
+                              </span>
+                              <input
+                                type="text"
+                                aria-label={`${exercise.exercise_name} intensity or notes`}
+                                value={cardioDraft.intensity}
+                                onChange={(e) =>
+                                  handleCardioFieldChange(exercise, 'intensity', e.target.value)
+                                }
+                                placeholder={
+                                  exercise.target_intensity || 'e.g. Zone 2, Incline 12, 5 km/h'
+                                }
+                                className="w-full px-2.5 py-1 rounded-lg bg-slate-50/80 dark:bg-slate-800/80 focus:bg-white dark:focus:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:border-orange-500 focus:ring-2 focus:ring-orange-500/20 text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 text-xs outline-none transition-all"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <div className="flex items-center gap-2">
+                              {hasInvalidHr ? (
+                                <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                                  Avg HR must be {MIN_HEART_RATE_BPM}–{MAX_HEART_RATE_BPM} bpm
+                                </span>
+                              ) : calorieEstimate.status === 'ok' ? (
+                                <span
+                                  title={formatCalorieTooltip(calorieEstimate)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-mono font-bold bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border border-orange-200/90 dark:border-orange-800/80 tabular-nums"
+                                >
+                                  <Flame className="w-3 h-3 text-orange-500 dark:text-orange-400" />
+                                  ~{calorieEstimate.calories} kcal
+                                  {calorieEstimate.isApproximate && (
+                                    <span className="font-sans font-semibold text-[10px] text-orange-600/80 dark:text-orange-400/80">
+                                      (approx)
+                                    </span>
+                                  )}
+                                </span>
+                              ) : missingWeightOnly ? (
+                                <Link
+                                  to="/settings"
+                                  className="inline-flex items-center gap-1 text-orange-700 dark:text-orange-400 hover:underline font-medium"
+                                >
+                                  <Flame className="w-3 h-3" />
+                                  Set body metrics in Settings to estimate kcal
+                                </Link>
+                              ) : null}
+                            </div>
+
+                            <div className="flex items-center gap-2 text-slate-400 dark:text-slate-500 ml-auto">
+                              <span className="hidden sm:inline">Blank = as planned</span>
+                              {serializedPreview && (
+                                <span
+                                  className="font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-400"
+                                  title="Saved cardio log value when marked Done"
+                                >
+                                  {serializedPreview}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      )
+                    })()
                   ) : (
                     <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 pl-0 sm:pl-7 space-y-1.5">
                       {rows.map((row, rowIdx) => (

@@ -11,6 +11,7 @@ import {
   Copy,
   Edit3,
   ExternalLink,
+  Flame,
   Layers,
   Link2,
   Plus,
@@ -24,6 +25,11 @@ import { api } from '../lib/api'
 import { SupersetConnector } from '../components/SupersetConnector'
 import { buildDayBlocks, formatRestSeconds } from '../lib/supersets'
 import { formatCardioTargetSummary, isCardioExercise } from '../lib/cardioLogParser'
+import {
+  estimateCardioCaloriesFromLog,
+  formatCalorieTooltip,
+  sumPlanCardioCalories,
+} from '../lib/calorieCalculator'
 import { computePlanProgress } from '../lib/planBuilder'
 import type { ClientLookupResponse, PlannedExerciseWithDetails } from '../types'
 
@@ -151,6 +157,19 @@ export function CoachClients() {
 
   // Group selected client's exercises by day for read-only preview
   const selectedProgress = computePlanProgress(selectedClient?.active_plan)
+  const selectedWeeklyCardioKcal = sumPlanCardioCalories(
+    selectedClient?.active_plan?.exercises,
+    selectedClient
+  )
+  const selectedBodySummaryParts: string[] = []
+  if (selectedClient?.height_cm != null) selectedBodySummaryParts.push(`${selectedClient.height_cm} cm`)
+  if (selectedClient?.weight_kg != null) selectedBodySummaryParts.push(`${selectedClient.weight_kg} kg`)
+  if (selectedClient?.age != null) selectedBodySummaryParts.push(`${selectedClient.age}y`)
+  if (selectedClient?.biological_sex) {
+    selectedBodySummaryParts.push(
+      selectedClient.biological_sex === 'male' ? 'Male' : 'Female'
+    )
+  }
   const selectedDays: { dayIndex: number; dayLabel: string; exercises: PlannedExerciseWithDetails[] }[] = []
   if (selectedClient?.active_plan?.exercises) {
     const map = new Map<number, { dayLabel: string; exercises: PlannedExerciseWithDetails[] }>()
@@ -496,6 +515,11 @@ export function CoachClients() {
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   {selectedClient.email}
                 </p>
+                {selectedBodySummaryParts.length > 0 && (
+                  <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-1">
+                    {selectedBodySummaryParts.join(' · ')}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -620,12 +644,23 @@ export function CoachClients() {
               <>
                 {/* Weekly Completion Progress Bar */}
                 <div className="p-5 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-2">
-                  <div className="flex items-center justify-between text-xs font-semibold text-slate-600 dark:text-slate-400">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-600 dark:text-slate-400">
                     <span>Weekly Adherence</span>
-                    <span className="font-bold text-emerald-700 dark:text-emerald-400">
-                      {selectedProgress.logged} / {selectedProgress.total} movements logged (
-                      {selectedProgress.percent}%)
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {selectedWeeklyCardioKcal > 0 && (
+                        <span
+                          title="Estimated total (gross) cardio calories burned from this athlete's logged heart rate sessions"
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border border-orange-200/80 dark:border-orange-800/80 tabular-nums"
+                        >
+                          <Flame className="w-3 h-3 text-orange-500 dark:text-orange-400" />
+                          ~{selectedWeeklyCardioKcal.toLocaleString()} kcal cardio
+                        </span>
+                      )}
+                      <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                        {selectedProgress.logged} / {selectedProgress.total} movements logged (
+                        {selectedProgress.percent}%)
+                      </span>
+                    </div>
                   </div>
                   <div className="w-full h-3 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden p-0.5 border border-slate-200/60 dark:border-slate-700/60">
                     <div
@@ -714,11 +749,31 @@ export function CoachClients() {
                             </div>
                           </div>
 
-                          {ex.actual_log && (
-                            <p className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold pl-6">
-                              Logged: <span className="font-mono">{ex.actual_log}</span>
-                            </p>
-                          )}
+                          {ex.actual_log && (() => {
+                            const cardioCalorieRes = isCardioExercise(ex)
+                              ? estimateCardioCaloriesFromLog(
+                                  ex.actual_log,
+                                  selectedClient,
+                                  ex.target_duration_minutes
+                                )
+                              : null
+                            return (
+                              <div className="flex flex-wrap items-center gap-2 pl-6">
+                                <p className="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">
+                                  Logged: <span className="font-mono">{ex.actual_log}</span>
+                                </p>
+                                {cardioCalorieRes?.status === 'ok' && (
+                                  <span
+                                    title={formatCalorieTooltip(cardioCalorieRes)}
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border border-orange-200/80 dark:border-orange-800/80 tabular-nums"
+                                  >
+                                    <Flame className="w-2.5 h-2.5 text-orange-500 dark:text-orange-400" />
+                                    ~{cardioCalorieRes.calories} kcal
+                                  </span>
+                                )}
+                              </div>
+                            )
+                          })()}
                           {ex.coaching_notes && (
                             <p className="text-[11px] text-slate-500 dark:text-slate-400 italic pl-6">
                               Note: {ex.coaching_notes}

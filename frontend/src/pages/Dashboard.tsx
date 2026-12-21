@@ -9,6 +9,7 @@ import {
   Clock,
   Dumbbell,
   Edit3,
+  Flame,
   Layers,
   Link2,
   Play,
@@ -19,6 +20,11 @@ import { api } from '../lib/api'
 import { SupersetConnector } from '../components/SupersetConnector'
 import { buildDayBlocks, formatRestSeconds } from '../lib/supersets'
 import { formatCardioTargetSummary, isCardioExercise } from '../lib/cardioLogParser'
+import {
+  estimateCardioCaloriesFromLog,
+  formatCalorieTooltip,
+  sumPlanCardioCalories,
+} from '../lib/calorieCalculator'
 import { computePlanProgress } from '../lib/planBuilder'
 import { useAuth } from '../hooks/useAuth'
 import type { PlannedExerciseWithDetails, WeeklyPlanWithExercises } from '../types'
@@ -140,6 +146,7 @@ export function Dashboard() {
 
   const sortedDays = Array.from(daysMap.entries()).sort(([a], [b]) => a - b)
   const progress = computePlanProgress(plan)
+  const weeklyCardioKcal = sumPlanCardioCalories(plan.exercises, userProfile)
 
   return (
     <div className="space-y-8 pb-16">
@@ -191,11 +198,22 @@ export function Dashboard() {
 
         {/* Progress Bar */}
         <div className="mt-6 pt-6 border-t border-slate-100 dark:border-slate-800">
-          <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400 mb-2 font-medium">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400 mb-2 font-medium">
             <span>Weekly Completion</span>
-            <span className="font-bold text-emerald-700 dark:text-emerald-400">
-              {progress.logged} / {progress.total} exercises logged ({progress.percent}%)
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {weeklyCardioKcal > 0 && (
+                <span
+                  title="Estimated total (gross) cardio calories burned from logged heart rate sessions this week"
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border border-orange-200/80 dark:border-orange-800/80 tabular-nums"
+                >
+                  <Flame className="w-3 h-3 text-orange-500 dark:text-orange-400" />
+                  ~{weeklyCardioKcal.toLocaleString()} kcal cardio
+                </span>
+              )}
+              <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                {progress.logged} / {progress.total} exercises logged ({progress.percent}%)
+              </span>
+            </div>
           </div>
           <div className="w-full h-3 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden p-0.5 border border-slate-200/60 dark:border-slate-700/60">
             <div
@@ -290,6 +308,14 @@ export function Dashboard() {
                           const ex = block.exercise
                           const isCompleted = ex.status === 'completed' || Boolean(ex.logged_at)
                           const restBadge = formatRestSeconds(ex.rest_seconds)
+                          const cardioCalorieRes =
+                            isCardioExercise(ex) && isCompleted && ex.actual_log
+                              ? estimateCardioCaloriesFromLog(
+                                  ex.actual_log,
+                                  userProfile,
+                                  ex.target_duration_minutes
+                                )
+                              : null
 
                           return (
                             <div
@@ -339,14 +365,25 @@ export function Dashboard() {
                                 )}
                               </div>
 
-                              <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums flex-shrink-0">
-                                {isCardioExercise(ex)
-                                  ? formatCardioTargetSummary(ex)
-                                  : `${ex.target_sets}×${ex.target_reps}${
-                                      ex.target_weight_kg ? ` · ${ex.target_weight_kg}kg` : ''
-                                    }`}
-                                {restBadge ? ` · ${restBadge}` : ''}
-                              </span>
+                              <div className="flex items-center gap-1.5 flex-shrink-0">
+                                {cardioCalorieRes?.status === 'ok' && (
+                                  <span
+                                    title={formatCalorieTooltip(cardioCalorieRes)}
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border border-orange-200/80 dark:border-orange-800/80 tabular-nums"
+                                  >
+                                    <Flame className="w-2.5 h-2.5 text-orange-500 dark:text-orange-400" />
+                                    ~{cardioCalorieRes.calories}
+                                  </span>
+                                )}
+                                <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                                  {isCardioExercise(ex)
+                                    ? formatCardioTargetSummary(ex)
+                                    : `${ex.target_sets}×${ex.target_reps}${
+                                        ex.target_weight_kg ? ` · ${ex.target_weight_kg}kg` : ''
+                                      }`}
+                                  {restBadge ? ` · ${restBadge}` : ''}
+                                </span>
+                              </div>
                             </div>
                           )
                         }
@@ -374,6 +411,14 @@ export function Dashboard() {
                                 const ex = member.exercise
                                 const isCompleted =
                                   ex.status === 'completed' || Boolean(ex.logged_at)
+                                const cardioCalorieRes =
+                                  isCardioExercise(ex) && isCompleted && ex.actual_log
+                                    ? estimateCardioCaloriesFromLog(
+                                        ex.actual_log,
+                                        userProfile,
+                                        ex.target_duration_minutes
+                                      )
+                                    : null
                                 return (
                                   <div key={ex.id}>
                                     <div
@@ -409,15 +454,26 @@ export function Dashboard() {
                                         </span>
                                       </div>
 
-                                      <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums flex-shrink-0">
-                                        {isCardioExercise(ex)
-                                          ? formatCardioTargetSummary(ex)
-                                          : `${ex.target_sets}×${ex.target_reps}${
-                                              ex.target_weight_kg
-                                                ? ` · ${ex.target_weight_kg}kg`
-                                                : ''
-                                            }`}
-                                      </span>
+                                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                                        {cardioCalorieRes?.status === 'ok' && (
+                                          <span
+                                            title={formatCalorieTooltip(cardioCalorieRes)}
+                                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border border-orange-200/80 dark:border-orange-800/80 tabular-nums"
+                                          >
+                                            <Flame className="w-2.5 h-2.5 text-orange-500 dark:text-orange-400" />
+                                            ~{cardioCalorieRes.calories}
+                                          </span>
+                                        )}
+                                        <span className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                                          {isCardioExercise(ex)
+                                            ? formatCardioTargetSummary(ex)
+                                            : `${ex.target_sets}×${ex.target_reps}${
+                                                ex.target_weight_kg
+                                                  ? ` · ${ex.target_weight_kg}kg`
+                                                  : ''
+                                              }`}
+                                        </span>
+                                      </div>
                                     </div>
 
                                     {mIdx < block.exercises.length - 1 && (
