@@ -298,6 +298,12 @@ Supabase modern auth has migrated from symmetric HS256 secrets (`SUPABASE_JWT_SE
 - **Backend Enforcement:** Axum `CoachUser` extractor queries `user_profiles.role` for the caller's UUID, returning HTTP `403 Forbidden` for non-coaches.
 - **Frontend Permissions:** `useAuth().isCoach` controls visibility of the "Clients" tab and Add/Edit/Delete actions in the Exercise Library.
 
+### API Security Hardening
+- **Strict CORS Allowlist:** Configured via `ALLOWED_ORIGINS` (comma-separated, rejects `*`), defaulting to Firebase Hosting (`https://fatness-514604.web.app`, `https://fatness-514604.firebaseapp.com`) and local Vite dev (`http://localhost:5173`, `http://127.0.0.1:5173`), allowing only `GET/POST/PUT/PATCH/DELETE/OPTIONS` and `Authorization/Content-Type/Accept`.
+- **Per-IP Rate Limiting:** Bounded in-memory token bucket (`RATE_LIMIT_RPM=120`, `RATE_LIMIT_BURST=40` defaults) honoring `X-Forwarded-For` from Cloud Run GFE and returning `429 Too Many Requests` + `Retry-After` when exceeded (`/health` and `OPTIONS` exempt).
+- **Defensive Headers & Body Limit:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Strict-Transport-Security`, `Permissions-Policy`, `Cache-Control: no-store`, and a `1 MiB` request body limit.
+- **Auth Hardening:** Bounded token cache eviction (60s TTL, max 5,000 entries), empty/oversized token rejection, and 5s connect / 10s request timeouts on Supabase Auth HTTP verification calls.
+
 ---
 
 ## 🎨 Theming: Dark & Light Mode Architecture

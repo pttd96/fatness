@@ -38,8 +38,40 @@ struct SupabaseUserResponse {
 
 pub type TokenCache = Arc<RwLock<HashMap<String, (Uuid, Option<String>, Instant)>>>;
 
+const TOKEN_CACHE_TTL: Duration = Duration::from_secs(60);
+const TOKEN_CACHE_PRUNE_THRESHOLD: usize = 1_000;
+const TOKEN_CACHE_MAX_ENTRIES: usize = 5_000;
+const MAX_TOKEN_LEN: usize = 8_192;
+
 pub fn new_token_cache() -> TokenCache {
     Arc::new(RwLock::new(HashMap::new()))
+}
+
+fn insert_cached_token(
+    cache: &TokenCache,
+    token: &str,
+    user_id: Uuid,
+    email: Option<String>,
+) {
+    let Ok(mut map) = cache.write() else {
+        return;
+    };
+    let now = Instant::now();
+    if map.len() >= TOKEN_CACHE_PRUNE_THRESHOLD {
+        map.retain(|_, (_, _, cached_at)| now.saturating_duration_since(*cached_at) < TOKEN_CACHE_TTL);
+    }
+    if map.len() >= TOKEN_CACHE_MAX_ENTRIES {
+        let mut by_age: Vec<(String, Instant)> = map
+            .iter()
+            .map(|(k, (_, _, ts))| (k.clone(), *ts))
+            .collect();
+        by_age.sort_by_key(|(_, ts)| *ts);
+        let to_drop = TOKEN_CACHE_MAX_ENTRIES / 4;
+        for (old_key, _) in by_age.into_iter().take(to_drop) {
+            map.remove(&old_key);
+        }
+    }
+    map.insert(token.to_string(), (user_id, email, now));
 }
 
 impl FromRequestParts<AppState> for AuthUser {
@@ -60,10 +92,16 @@ impl FromRequestParts<AppState> for AuthUser {
             .ok_or_else(|| AppError::Unauthorized("Invalid Authorization header format".to_string()))?
             .trim();
 
+        if token.is_empty() || token.len() > MAX_TOKEN_LEN {
+            return Err(AppError::Unauthorized(
+                "Invalid Authorization token".to_string(),
+            ));
+        }
+
         // 1. Check in-memory fast cache (valid for 60 seconds)
         if let Ok(cache) = state.token_cache.read() {
             if let Some((cached_id, cached_email, cached_at)) = cache.get(token) {
-                if cached_at.elapsed() < Duration::from_secs(60) {
+                if cached_at.elapsed() < TOKEN_CACHE_TTL {
                     return Ok(AuthUser {
                         user_id: *cached_id,
                         email: cached_email.clone(),
@@ -84,12 +122,7 @@ impl FromRequestParts<AppState> for AuthUser {
             ) {
                 if let Ok(user_id) = Uuid::parse_str(&token_data.claims.sub) {
                     let email = token_data.claims.email.clone();
-                    if let Ok(mut cache) = state.token_cache.write() {
-                        cache.insert(
-                            token.to_string(),
-                            (user_id, email.clone(), Instant::now()),
-                        );
-                    }
+                    insert_cached_token(&state.token_cache, token, user_id, email.clone());
                     return Ok(AuthUser { user_id, email });
                 }
             }
@@ -122,13 +155,8 @@ impl FromRequestParts<AppState> for AuthUser {
             AppError::Unauthorized("Invalid auth response from identity provider".to_string())
         })?;
 
-        // Cache the verified user ID and email
-        if let Ok(mut cache) = state.token_cache.write() {
-            cache.insert(
-                token.to_string(),
-                (user.id, user.email.clone(), Instant::now()),
-            );
-        }
+        // Cache the verified user ID and email (bounded with expired entry pruning)
+        insert_cached_token(&state.token_cache, token, user.id, user.email.clone());
 
         Ok(AuthUser {
             user_id: user.id,
@@ -165,5 +193,40 @@ impl FromRequestParts<AppState> for CoachUser {
         }
 
         Ok(CoachUser(auth_user))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use uuid::Uuid;
+
+    use super::{insert_cached_token, new_token_cache, TOKEN_CACHE_PRUNE_THRESHOLD};
+
+    #[test]
+    fn prunes_expired_tokens_when_threshold_reached() {
+        let cache = new_token_cache();
+        let expired_time = Instant::now() - Duration::from_secs(120);
+        {
+            let mut map = cache.write().unwrap();
+            for i in 0..TOKEN_CACHE_PRUNE_THRESHOLD {
+                map.insert(
+                    format!("expired-token-{}", i),
+                    (Uuid::new_v4(), None, expired_time),
+                );
+            }
+        }
+
+        insert_cached_token(
+            &cache,
+            "fresh-token",
+            Uuid::new_v4(),
+            Some("user@example.com".to_string()),
+        );
+
+        let map = cache.read().unwrap();
+        assert_eq!(map.len(), 1);
+        assert!(map.contains_key("fresh-token"));
     }
 }

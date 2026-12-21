@@ -1,12 +1,15 @@
-use std::net::SocketAddr;
+use std::{net::SocketAddr, time::Duration};
 
 use axum::{
+    extract::DefaultBodyLimit,
+    http::{header, HeaderValue, Method},
+    middleware as axum_middleware,
     routing::{delete, get, patch, post, put},
     Router,
 };
 use sqlx::postgres::PgPoolOptions;
 use tower_http::{
-    cors::{Any, CorsLayer},
+    cors::{AllowOrigin, CorsLayer},
     trace::TraceLayer,
 };
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -19,7 +22,12 @@ mod models;
 mod services;
 
 use config::Config;
-use middleware::auth::{new_token_cache, TokenCache};
+use middleware::{
+    auth::{new_token_cache, TokenCache},
+    security::{rate_limit_middleware, security_headers_middleware, IpRateLimiter},
+};
+
+const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024; // 1 MiB
 
 #[derive(Clone)]
 pub struct AppState {
@@ -60,20 +68,51 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?;
     tracing::info!("Database connection established");
 
+    let http_client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
+        .build()?;
+
+    let allowed_origins: Vec<HeaderValue> = config
+        .allowed_origins
+        .iter()
+        .map(|origin| {
+            HeaderValue::from_str(origin)
+                .map_err(|_| format!("Invalid CORS origin header value: {}", origin))
+        })
+        .collect::<Result<_, _>>()?;
+
+    tracing::info!(
+        allowed_origins = ?config.allowed_origins,
+        rate_limit_rpm = config.rate_limit_rpm,
+        rate_limit_burst = config.rate_limit_burst,
+        "Initialized API security policy"
+    );
+
     let state = AppState {
         db: pool,
         supabase_url: config.supabase_url,
         supabase_anon_key: config.supabase_anon_key,
         legacy_jwt_secret: config.legacy_jwt_secret,
         gcp_project_id: config.gcp_project_id,
-        http_client: reqwest::Client::new(),
+        http_client,
         token_cache: new_token_cache(),
     };
 
     let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
+        .allow_origin(AllowOrigin::list(allowed_origins))
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT])
+        .max_age(Duration::from_secs(3600));
+
+    let rate_limiter = IpRateLimiter::new(config.rate_limit_rpm, config.rate_limit_burst);
 
     let app = Router::new()
         // Health check
@@ -186,7 +225,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             patch(handlers::coach::update_client_planned_exercise)
                 .delete(handlers::coach::delete_client_planned_exercise),
         )
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
+        .layer(axum_middleware::from_fn_with_state(
+            rate_limiter,
+            rate_limit_middleware,
+        ))
         .layer(cors)
+        .layer(axum_middleware::from_fn(security_headers_middleware))
         .layer(TraceLayer::new_for_http())
         .with_state(state);
 
@@ -194,7 +239,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("Backend server listening on {}", addr);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
 
     Ok(())
 }
