@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -13,7 +15,7 @@ use crate::{
     models::{
         plan::{
             CreatePlanRequest, PaginationParams, PlanSummary, ReorderExercisesRequest,
-            WeeklyPlan, WeeklyPlanWithExercises,
+            RolloverPlanRequest, UpdatePlanRequest, WeeklyPlan, WeeklyPlanWithExercises,
         },
         planned_exercise::PlannedExerciseWithDetails,
     },
@@ -603,6 +605,52 @@ pub async fn reorder_planned_exercises(
     tx.commit().await?;
 
     // 3. Return full updated plan with exercises ordered by day_index ASC, exercise_order ASC
+    let exercises = fetch_plan_exercises(&state.db, plan.id).await?;
+
+    Ok(Json(WeeklyPlanWithExercises { plan, exercises }))
+}
+
+pub(crate) async fn resolve_exercise_id(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    raw_id: &Value,
+    fallback_id: Option<Uuid>,
+) -> Uuid {
+    match raw_id {
+        Value::String(s) => {
+            if let Ok(u) = Uuid::parse_str(s) {
+                let exists = sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM public.exercises WHERE id = $1)",
+                )
+                .bind(u)
+                .fetch_one(&mut **tx)
+                .await
+                .unwrap_or(false);
+
+                if exists {
+                    u
+                } else {
+                    fallback_id.unwrap_or_else(Uuid::new_v4)
+                }
+            } else {
+                let by_name = sqlx::query_scalar::<_, Uuid>(
+                    "SELECT id FROM public.exercises WHERE name ILIKE $1 LIMIT 1",
+                )
+                .bind(format!("%{}%", s))
+                .fetch_optional(&mut **tx)
+                .await
+                .unwrap_or(None);
+
+                by_name.or(fallback_id).unwrap_or_else(Uuid::new_v4)
+            }
+        }
+        _ => fallback_id.unwrap_or_else(Uuid::new_v4),
+    }
+}
+
+pub(crate) async fn fetch_plan_exercises(
+    db: &sqlx::PgPool,
+    plan_id: Uuid,
+) -> Result<Vec<PlannedExerciseWithDetails>, AppError> {
     let exercises = sqlx::query_as::<_, PlannedExerciseWithDetails>(
         r#"
         SELECT pe.id, pe.weekly_plan_id, pe.exercise_id, pe.day_label, pe.day_index,
@@ -618,9 +666,286 @@ pub async fn reorder_planned_exercises(
         ORDER BY pe.day_index ASC, pe.exercise_order ASC
         "#,
     )
-    .bind(plan.id)
-    .fetch_all(&state.db)
+    .bind(plan_id)
+    .fetch_all(db)
     .await?;
 
+    Ok(exercises)
+}
+
+/// Atomically syncs a weekly plan's metadata and exercises in place inside an open transaction.
+/// Existing rows matched by `id` are UPDATEd so `actual_log`, `logged_at`, and `status` are NEVER wiped.
+/// Rows without an `id` are INSERTed, and removed rows are DELETEd.
+pub(crate) async fn sync_plan_in_place(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    plan_id: Uuid,
+    owner_user_id: Uuid,
+    actor_email: Option<&str>,
+    payload: &UpdatePlanRequest,
+) -> Result<WeeklyPlan, AppError> {
+    // 1. Check for week_start conflict with a different plan belonging to the same user
+    let conflict = sqlx::query_scalar::<_, bool>(
+        r#"
+        SELECT EXISTS(
+            SELECT 1 FROM public.weekly_plans
+            WHERE user_id = $1 AND week_start = $2 AND id != $3
+        )
+        "#,
+    )
+    .bind(owner_user_id)
+    .bind(payload.week_start)
+    .bind(plan_id)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    if conflict {
+        return Err(AppError::BadRequest(format!(
+            "A workout plan already exists for the week of {}. Choose a different start date or create a new plan.",
+            payload.week_start
+        )));
+    }
+
+    // 2. Update plan metadata without altering status
+    let plan = sqlx::query_as::<_, WeeklyPlan>(
+        r#"
+        UPDATE public.weekly_plans
+        SET week_start = $1,
+            split_type = $2,
+            updated_by = COALESCE($3, updated_by)
+        WHERE id = $4 AND user_id = $5
+        RETURNING id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        "#,
+    )
+    .bind(payload.week_start)
+    .bind(&payload.split_type)
+    .bind(actor_email)
+    .bind(plan_id)
+    .bind(owner_user_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| AppError::NotFound(format!("Plan {} not found", plan_id)))?;
+
+    // 3. Collect existing planned_exercise IDs for this plan
+    let existing_rows = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM public.planned_exercises WHERE weekly_plan_id = $1",
+    )
+    .bind(plan.id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let existing_ids: HashSet<Uuid> = existing_rows.into_iter().collect();
+
+    let first_db_exercise = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM public.exercises ORDER BY created_at ASC LIMIT 1",
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    let mut kept_ids: HashSet<Uuid> = HashSet::new();
+
+    for ex in &payload.exercises {
+        let resolved_id = resolve_exercise_id(tx, &ex.exercise_id, first_db_exercise).await;
+        let coaching_notes = ex.coaching_notes.as_deref().filter(|s| !s.trim().is_empty());
+        let target_reps = ex.target_reps.as_deref().filter(|s| !s.trim().is_empty());
+        let superset_group = normalize_superset_group(ex.superset_group.as_deref());
+        let rest_seconds = validate_rest_seconds(ex.rest_seconds)?;
+        let (target_duration_minutes, target_distance_km, target_intensity) =
+            validate_cardio_targets(
+                ex.target_duration_minutes,
+                ex.target_distance_km,
+                ex.target_intensity.as_deref(),
+            )?;
+
+        if let Some(existing_id) = ex.id {
+            if existing_ids.contains(&existing_id) && !kept_ids.contains(&existing_id) {
+                sqlx::query(
+                    r#"
+                    UPDATE public.planned_exercises
+                    SET exercise_id = $1,
+                        day_label = $2,
+                        day_index = $3,
+                        exercise_order = $4,
+                        target_sets = $5,
+                        target_reps = $6,
+                        target_weight_kg = $7,
+                        target_duration_minutes = $8,
+                        target_distance_km = $9,
+                        target_intensity = $10,
+                        coaching_notes = $11,
+                        superset_group = $12,
+                        rest_seconds = $13,
+                        updated_by = COALESCE($14, updated_by)
+                    WHERE id = $15 AND weekly_plan_id = $16
+                    "#,
+                )
+                .bind(resolved_id)
+                .bind(&ex.day_label)
+                .bind(ex.day_index)
+                .bind(ex.exercise_order)
+                .bind(ex.target_sets)
+                .bind(target_reps)
+                .bind(ex.target_weight_kg)
+                .bind(target_duration_minutes)
+                .bind(target_distance_km)
+                .bind(&target_intensity)
+                .bind(coaching_notes)
+                .bind(&superset_group)
+                .bind(rest_seconds)
+                .bind(actor_email)
+                .bind(existing_id)
+                .bind(plan.id)
+                .execute(&mut **tx)
+                .await?;
+
+                kept_ids.insert(existing_id);
+                continue;
+            }
+        }
+
+        sqlx::query(
+            r#"
+            INSERT INTO public.planned_exercises (
+                weekly_plan_id, exercise_id, day_label, day_index, exercise_order,
+                target_sets, target_reps, target_weight_kg,
+                target_duration_minutes, target_distance_km, target_intensity,
+                coaching_notes, status, created_by, updated_by, superset_group, rest_seconds
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'active', $13, $13, $14, $15)
+            "#,
+        )
+        .bind(plan.id)
+        .bind(resolved_id)
+        .bind(&ex.day_label)
+        .bind(ex.day_index)
+        .bind(ex.exercise_order)
+        .bind(ex.target_sets)
+        .bind(target_reps)
+        .bind(ex.target_weight_kg)
+        .bind(target_duration_minutes)
+        .bind(target_distance_km)
+        .bind(&target_intensity)
+        .bind(coaching_notes)
+        .bind(actor_email)
+        .bind(&superset_group)
+        .bind(rest_seconds)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    // 4. Delete rows removed from the plan
+    let removed_ids: Vec<Uuid> = existing_ids.difference(&kept_ids).copied().collect();
+    if !removed_ids.is_empty() {
+        sqlx::query(
+            "DELETE FROM public.planned_exercises WHERE weekly_plan_id = $1 AND id = ANY($2)",
+        )
+        .bind(plan.id)
+        .bind(&removed_ids)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    // 5. Dissolve any singleton superset groups
+    dissolve_singleton_supersets(tx, plan.id).await?;
+
+    Ok(plan)
+}
+
+pub async fn update_plan(
+    auth_user: AuthUser,
+    State(state): State<AppState>,
+    Path(plan_id): Path<Uuid>,
+    Json(payload): Json<UpdatePlanRequest>,
+) -> Result<Json<WeeklyPlanWithExercises>, AppError> {
+    let mut tx = state.db.begin().await?;
+    let plan = sync_plan_in_place(
+        &mut tx,
+        plan_id,
+        auth_user.user_id,
+        auth_user.email.as_deref(),
+        &payload,
+    )
+    .await?;
+    tx.commit().await?;
+
+    let exercises = fetch_plan_exercises(&state.db, plan.id).await?;
     Ok(Json(WeeklyPlanWithExercises { plan, exercises }))
+}
+
+pub async fn rollover_plan(
+    auth_user: AuthUser,
+    State(state): State<AppState>,
+    Json(payload): Json<RolloverPlanRequest>,
+) -> Result<(StatusCode, Json<WeeklyPlanWithExercises>), AppError> {
+    let email = auth_user.email.clone();
+
+    let latest_plan = sqlx::query_as::<_, WeeklyPlan>(
+        r#"
+        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        FROM public.weekly_plans
+        WHERE user_id = $1
+        ORDER BY week_start DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(auth_user.user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("No previous plan found to rollover".to_string()))?;
+
+    let new_week_start = payload
+        .new_week_start
+        .unwrap_or_else(|| latest_plan.week_start + Duration::days(7));
+
+    let mut tx = state.db.begin().await?;
+
+    let plan = sqlx::query_as::<_, WeeklyPlan>(
+        r#"
+        INSERT INTO public.weekly_plans (user_id, week_start, split_type, status, created_by, updated_by, created_at)
+        VALUES ($1, $2, $3, 'active', $4, $4, now())
+        ON CONFLICT (user_id, week_start)
+        DO UPDATE SET split_type = EXCLUDED.split_type, status = 'active', updated_by = EXCLUDED.updated_by
+        RETURNING id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        "#,
+    )
+    .bind(auth_user.user_id)
+    .bind(new_week_start)
+    .bind(&latest_plan.split_type)
+    .bind(&email)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    sqlx::query("DELETE FROM public.planned_exercises WHERE weekly_plan_id = $1")
+        .bind(plan.id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO public.planned_exercises (
+            weekly_plan_id, exercise_id, day_label, day_index, exercise_order,
+            target_sets, target_reps, target_weight_kg,
+            target_duration_minutes, target_distance_km, target_intensity,
+            coaching_notes, actual_log, logged_at, status, created_by, updated_by,
+            superset_group, rest_seconds
+        )
+        SELECT
+            $1, exercise_id, day_label, day_index, exercise_order,
+            target_sets, target_reps, target_weight_kg,
+            target_duration_minutes, target_distance_km, target_intensity,
+            coaching_notes, NULL, NULL, 'active', $2, $2,
+            superset_group, rest_seconds
+        FROM public.planned_exercises
+        WHERE weekly_plan_id = $3
+        ORDER BY day_index ASC, exercise_order ASC
+        "#,
+    )
+    .bind(plan.id)
+    .bind(&email)
+    .bind(latest_plan.id)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    let exercises = fetch_plan_exercises(&state.db, plan.id).await?;
+    Ok((StatusCode::CREATED, Json(WeeklyPlanWithExercises { plan, exercises })))
 }

@@ -86,6 +86,42 @@ pub struct CreatePlanRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdatePlannedExerciseItem {
+    #[serde(default)]
+    pub id: Option<Uuid>,
+    pub exercise_id: serde_json::Value,
+    pub day_label: String,
+    pub day_index: i32,
+    pub exercise_order: i32,
+    #[serde(default)]
+    pub target_sets: Option<i32>,
+    #[serde(default)]
+    pub target_reps: Option<String>,
+    #[serde(default)]
+    pub target_weight_kg: Option<f32>,
+    #[serde(default)]
+    pub target_duration_minutes: Option<i32>,
+    #[serde(default)]
+    pub target_distance_km: Option<f32>,
+    #[serde(default)]
+    pub target_intensity: Option<String>,
+    #[serde(default)]
+    pub coaching_notes: Option<String>,
+    #[serde(default)]
+    pub superset_group: Option<String>,
+    #[serde(default)]
+    pub rest_seconds: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdatePlanRequest {
+    pub week_start: NaiveDate,
+    pub split_type: String,
+    #[serde(default)]
+    pub exercises: Vec<UpdatePlannedExerciseItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExerciseOrderItem {
     pub id: Uuid,
     pub exercise_order: i32,
@@ -111,7 +147,53 @@ pub struct RolloverPlanRequest {
 
 #[cfg(test)]
 mod tests {
-    use super::ExerciseOrderItem;
+    use super::{ExerciseOrderItem, UpdatePlanRequest};
+    use uuid::Uuid;
+
+    #[test]
+    fn deserializes_update_plan_request_with_mixed_existing_and_new_items() {
+        let existing_id = "22222222-2222-2222-2222-222222222222";
+        let ex_id = "33333333-3333-3333-3333-333333333333";
+        let raw = format!(
+            r#"{{
+                "week_start": "2026-12-21",
+                "split_type": "upper_lower",
+                "exercises": [
+                    {{
+                        "id": "{existing_id}",
+                        "exercise_id": "{ex_id}",
+                        "day_label": "Upper A",
+                        "day_index": 1,
+                        "exercise_order": 1,
+                        "target_sets": 4,
+                        "target_reps": "6-8",
+                        "target_weight_kg": 80.0,
+                        "superset_group": "SUPERSET_1",
+                        "rest_seconds": 90
+                    }},
+                    {{
+                        "exercise_id": "{ex_id}",
+                        "day_label": "Upper A",
+                        "day_index": 1,
+                        "exercise_order": 2,
+                        "target_duration_minutes": 20,
+                        "target_distance_km": 3.5,
+                        "target_intensity": "Zone 2"
+                    }}
+                ]
+            }}"#
+        );
+
+        let parsed: UpdatePlanRequest = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.split_type, "upper_lower");
+        assert_eq!(parsed.exercises.len(), 2);
+        assert_eq!(parsed.exercises[0].id, Some(Uuid::parse_str(existing_id).unwrap()));
+        assert_eq!(parsed.exercises[0].superset_group.as_deref(), Some("SUPERSET_1"));
+        assert_eq!(parsed.exercises[0].rest_seconds, Some(90));
+        assert_eq!(parsed.exercises[1].id, None);
+        assert_eq!(parsed.exercises[1].target_duration_minutes, Some(20));
+        assert_eq!(parsed.exercises[1].target_distance_km, Some(3.5));
+    }
 
     #[test]
     fn deserializes_double_option_fields_accurately() {

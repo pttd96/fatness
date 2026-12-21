@@ -123,6 +123,29 @@ export interface CreatePlanRequest {
   exercises: CreatePlannedExerciseInput[]
 }
 
+export interface UpdatePlannedExerciseItem {
+  id?: string
+  exercise_id: string
+  day_label: string
+  day_index: number
+  exercise_order: number
+  target_sets?: number | null
+  target_reps?: string | null
+  target_weight_kg?: number | null
+  target_duration_minutes?: number | null
+  target_distance_km?: number | null
+  target_intensity?: string | null
+  coaching_notes?: string | null
+  superset_group?: string | null
+  rest_seconds?: number | null
+}
+
+export interface UpdatePlanRequest {
+  week_start: string
+  split_type: string
+  exercises: UpdatePlannedExerciseItem[]
+}
+
 export interface ClientLookupResponse {
   client_id: string
   email: string | null

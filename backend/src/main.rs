@@ -102,9 +102,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             get(handlers::plans::list_plans).post(handlers::plans::create_plan),
         )
         .route("/plans/current", get(handlers::plans::get_current_plan))
+        .route("/plans/rollover", post(handlers::plans::rollover_plan))
         .route(
             "/plans/{id}",
-            get(handlers::plans::get_plan).delete(handlers::plans::delete_plan),
+            get(handlers::plans::get_plan)
+                .put(handlers::plans::update_plan)
+                .delete(handlers::plans::delete_plan),
         )
         .route(
             "/plans/{id}/exercises",
@@ -151,8 +154,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             get(handlers::coach::lookup_client),
         )
         .route(
+            "/coach/clients/{client_id}",
+            get(handlers::coach::get_coach_client),
+        )
+        .route(
             "/coach/clients/{client_id}/plan",
             post(handlers::coach::create_or_update_client_plan),
+        )
+        .route(
+            "/coach/clients/{client_id}/plan/{plan_id}",
+            put(handlers::coach::update_client_plan),
         )
         .route(
             "/coach/clients/{client_id}/plan/rollover",

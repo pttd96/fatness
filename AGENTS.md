@@ -12,13 +12,14 @@ When the user asks you to implement, modify, or debug a feature on any page, use
 
 - **Dashboard / Weekly Split Overview:**
   - File: [`frontend/src/pages/Dashboard.tsx`](frontend/src/pages/Dashboard.tsx)
-  - Features: Weekly completion bar, Session cards, In-place plan edit mode, Add/Remove exercise buttons.
+  - Features: Weekly completion bar, Read-only session cards with superset & cardio summaries, Workout launcher, Edit/New Split links routing to Plan Builder.
 - **Workout Logging Session:**
   - File: [`frontend/src/pages/Workout.tsx`](frontend/src/pages/Workout.tsx)
   - Features: Previous/Next day switch, Set logging textarea, Target parameters, Form tutorial link.
-- **Plan Builder:**
+- **Plan Builder (Single Plan Create & Edit Workspace):**
   - File: [`frontend/src/pages/PlanBuilder.tsx`](frontend/src/pages/PlanBuilder.tsx)
-  - Features: Split templates (PPL, Upper/Lower, Bro Split, Full Body), Custom exercise list, Week start date.
+  - Helpers: [`frontend/src/lib/planBuilder.ts`](frontend/src/lib/planBuilder.ts)
+  - Features: Unified Create New Plan & Edit Existing Plan (log-preserving `PUT` sync) for both Myself and Coach Clients (`/builder?clientId=...&mode=edit|new`), Split templates, Drag-and-drop block reordering (within & across days), Superset controls, Athlete log visibility, Roll Over to Next Week.
 - **Exercise Catalog / Movement Library:**
   - File: [`frontend/src/pages/ExerciseCatalog.tsx`](frontend/src/pages/ExerciseCatalog.tsx)
   - Features: Muscle group filters, Exercise search, Create/Edit exercise modal, YouTube video link.
@@ -27,7 +28,7 @@ When the user asks you to implement, modify, or debug a feature on any page, use
   - Features: Fitness level, Goals, Preferred split, Training days slider, Equipment notes.
 - **Coach Portal & Client Roster:**
   - File: [`frontend/src/pages/CoachClients.tsx`](frontend/src/pages/CoachClients.tsx)
-  - Features: Email-based client lookup, read & edit client weekly plans, add/remove planned movements.
+  - Features: Roster KPI summary, Client status cards with weekly progress bars, Email-based lookup & `?email=` notification deep-link, Read-only session & athlete log preview, Direct Edit/Create/Roll Over actions routing into Plan Builder (spared for future client analytics).
 - **Authentication & Login:**
   - File: [`frontend/src/pages/Login.tsx`](frontend/src/pages/Login.tsx)
   - Features: Supabase Sign In / Sign Up, email verification.

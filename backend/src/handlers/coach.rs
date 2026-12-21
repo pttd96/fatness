@@ -11,13 +11,16 @@ use uuid::Uuid;
 use crate::{
     errors::AppError,
     handlers::plans::{
-        dissolve_singleton_supersets, normalize_superset_group, validate_cardio_targets,
-        validate_rest_seconds,
+        dissolve_singleton_supersets, fetch_plan_exercises, normalize_superset_group,
+        sync_plan_in_place, validate_cardio_targets, validate_rest_seconds,
     },
     middleware::auth::CoachUser,
     models::{
         coach::{AddExerciseToDayRequest, ClientLookupResponse, UpdateDayLabelRequest, UpdatePlannedExerciseTargets},
-        plan::{CreatePlanRequest, ReorderExercisesRequest, RolloverPlanRequest, WeeklyPlan, WeeklyPlanWithExercises},
+        plan::{
+            CreatePlanRequest, ReorderExercisesRequest, RolloverPlanRequest, UpdatePlanRequest,
+            WeeklyPlan, WeeklyPlanWithExercises,
+        },
         planned_exercise::PlannedExerciseWithDetails,
         profile::UserProfile,
     },
@@ -57,8 +60,8 @@ pub async fn list_coach_clients(
             r#"
             SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
             FROM public.weekly_plans
-            WHERE user_id = $1 AND status = 'active'
-            ORDER BY week_start DESC
+            WHERE user_id = $1
+            ORDER BY (status = 'active') DESC, week_start DESC
             LIMIT 1
             "#,
         )
@@ -975,24 +978,123 @@ pub async fn reorder_client_plan_exercises(
     tx.commit().await?;
 
     // 4. Return full updated plan with exercises ordered by day_index ASC, exercise_order ASC
-    let exercises = sqlx::query_as::<_, PlannedExerciseWithDetails>(
+    let exercises = fetch_plan_exercises(&state.db, plan.id).await?;
+
+    Ok(Json(WeeklyPlanWithExercises { plan, exercises }))
+}
+
+pub async fn get_coach_client(
+    _coach: CoachUser,
+    State(state): State<AppState>,
+    Path(client_id): Path<Uuid>,
+) -> Result<Json<ClientLookupResponse>, AppError> {
+    let client = sqlx::query_as::<_, UserProfile>(
         r#"
-        SELECT pe.id, pe.weekly_plan_id, pe.exercise_id, pe.day_label, pe.day_index,
-               pe.exercise_order, pe.target_sets, pe.target_reps, pe.target_weight_kg,
-               pe.target_duration_minutes, pe.target_distance_km, pe.target_intensity,
-               pe.coaching_notes, pe.actual_log, pe.logged_at,
-               pe.status, pe.created_by, pe.updated_by,
-               pe.superset_group, pe.rest_seconds,
-               e.name AS exercise_name, e.exercise_type, e.muscle_group, e.youtube_url
-        FROM public.planned_exercises pe
-        JOIN public.exercises e ON e.id = pe.exercise_id
-        WHERE pe.weekly_plan_id = $1
-        ORDER BY pe.day_index ASC, pe.exercise_order ASC
+        SELECT id, user_id, email, role, display_name, fitness_level, goal, split_type,
+               training_days_per_week, coach_by, preferences, created_at, updated_at
+        FROM public.user_profiles
+        WHERE user_id = $1
+        LIMIT 1
         "#,
     )
-    .bind(plan.id)
-    .fetch_all(&state.db)
+    .bind(client_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Client does not exist".to_string()))?;
+
+    let plan = sqlx::query_as::<_, WeeklyPlan>(
+        r#"
+        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        FROM public.weekly_plans
+        WHERE user_id = $1
+        ORDER BY (status = 'active') DESC, week_start DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(client.user_id)
+    .fetch_optional(&state.db)
     .await?;
 
+    let active_plan = if let Some(p) = plan {
+        let exercises = fetch_plan_exercises(&state.db, p.id).await?;
+        Some(WeeklyPlanWithExercises { plan: p, exercises })
+    } else {
+        None
+    };
+
+    Ok(Json(ClientLookupResponse {
+        client_id: client.user_id,
+        email: client.email,
+        display_name: client.display_name,
+        fitness_level: client.fitness_level,
+        goal: client.goal,
+        split_type: client.split_type,
+        training_days_per_week: client.training_days_per_week,
+        coach_by: client.coach_by,
+        active_plan,
+    }))
+}
+
+pub async fn update_client_plan(
+    coach: CoachUser,
+    State(state): State<AppState>,
+    Path((client_id, plan_id)): Path<(Uuid, Uuid)>,
+    Json(payload): Json<UpdatePlanRequest>,
+) -> Result<Json<WeeklyPlanWithExercises>, AppError> {
+    let coach_email = coach.0.email.clone().unwrap_or_else(|| "coach".to_string());
+
+    let client_profile = sqlx::query_as::<_, UserProfile>(
+        "SELECT * FROM public.user_profiles WHERE user_id = $1",
+    )
+    .bind(client_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Client does not exist".to_string()))?;
+
+    let mut tx = state.db.begin().await?;
+    let plan = sync_plan_in_place(
+        &mut tx,
+        plan_id,
+        client_id,
+        Some(coach_email.as_str()),
+        &payload,
+    )
+    .await?;
+
+    if let Some(client_email) = &client_profile.email {
+        let coach_name = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT display_name FROM public.user_profiles WHERE user_id = $1",
+        )
+        .bind(coach.0.user_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .ok()
+        .flatten()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| coach_email.split('@').next().unwrap_or(&coach_email).to_string());
+
+        let _ = sqlx::query(
+            r#"
+            INSERT INTO public.notifications (
+                recipient_email, sender_email, type, title, message, link_url, is_read, created_at
+            )
+            VALUES ($1, $2, 'plan_updated', $3, $4, '/dashboard', false, now())
+            "#,
+        )
+        .bind(client_email.trim().to_lowercase())
+        .bind(coach_email.trim().to_lowercase())
+        .bind(format!("Plan Updated by Coach {}", coach_name))
+        .bind(format!(
+            "Coach {} updated your training plan for the week of {}.",
+            coach_name, plan.week_start
+        ))
+        .execute(&mut *tx)
+        .await;
+    }
+
+    tx.commit().await?;
+
+    let exercises = fetch_plan_exercises(&state.db, plan.id).await?;
     Ok(Json(WeeklyPlanWithExercises { plan, exercises }))
 }

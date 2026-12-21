@@ -12,6 +12,7 @@ import type {
   PlannedExerciseWithDetails,
   PlanSummary,
   RolloverPlanRequest,
+  UpdatePlanRequest,
   UpdatePlannedExerciseTargets,
   UserProfile,
   WeeklyPlanWithExercises,
@@ -171,6 +172,16 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(plan),
       }),
+    update: (planId: string, plan: UpdatePlanRequest) =>
+      apiFetch<WeeklyPlanWithExercises>(`/plans/${planId}`, {
+        method: 'PUT',
+        body: JSON.stringify(plan),
+      }),
+    rollover: (data: RolloverPlanRequest = {}) =>
+      apiFetch<WeeklyPlanWithExercises>('/plans/rollover', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
     addExercise: (planId: string, exercise: Partial<PlannedExerciseWithDetails> & { exercise_id: string; day_label: string; day_index: number; exercise_order?: number }) =>
       apiFetch<PlannedExerciseWithDetails>(`/plans/${planId}/exercises`, {
         method: 'POST',
@@ -233,6 +244,8 @@ export const api = {
 
   coach: {
     listClients: () => apiFetch<ClientLookupResponse[]>('/coach/clients'),
+    getClient: (clientId: string) =>
+      apiFetch<ClientLookupResponse>(`/coach/clients/${clientId}`),
     lookupClient: (email: string) =>
       apiFetch<ClientLookupResponse>(
         `/coach/clients/lookup?email=${encodeURIComponent(email)}`
@@ -242,6 +255,14 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(plan),
       }),
+    updatePlan: (clientId: string, planId: string, plan: UpdatePlanRequest) =>
+      apiFetch<WeeklyPlanWithExercises>(
+        `/coach/clients/${clientId}/plan/${planId}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(plan),
+        }
+      ),
     rolloverPlan: (clientId: string, data: RolloverPlanRequest = {}) =>
       apiFetch<WeeklyPlanWithExercises>(
         `/coach/clients/${clientId}/plan/rollover`,
