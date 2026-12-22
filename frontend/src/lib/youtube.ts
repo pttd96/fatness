@@ -13,6 +13,18 @@ export interface ResolvedExerciseThumbnail {
   videoId?: string
 }
 
+export interface ResolvedYouTubeEmbed {
+  videoId: string
+  embedUrl: string
+  watchUrl: string
+  isShorts: boolean
+  startSeconds: number | null
+}
+
+export interface ResolveYouTubeEmbedOptions {
+  autoplay?: boolean
+}
+
 const YOUTUBE_VIDEO_ID_REGEX = /^[a-zA-Z0-9_-]{11}$/
 
 const YOUTUBE_HOSTS = new Set([
@@ -94,6 +106,158 @@ export function extractYouTubeVideoId(rawUrl: string | null | undefined): string
   }
 
   return null
+}
+
+function parseTimestampToken(raw: string | null | undefined): number | null {
+  if (!raw) return null
+  const trimmed = raw.trim().toLowerCase()
+  if (!trimmed) return null
+
+  // Pure integer seconds (e.g. "42" or "90s")
+  if (/^\d+s?$/.test(trimmed)) {
+    const secs = parseInt(trimmed.replace(/s$/, ''), 10)
+    return secs > 0 ? secs : null
+  }
+
+  // HMS notation (e.g. "1h2m3s", "1m30s", "2m")
+  const hmsMatch = trimmed.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/)
+  if (hmsMatch && (hmsMatch[1] || hmsMatch[2] || hmsMatch[3])) {
+    const hours = hmsMatch[1] ? parseInt(hmsMatch[1], 10) : 0
+    const minutes = hmsMatch[2] ? parseInt(hmsMatch[2], 10) : 0
+    const seconds = hmsMatch[3] ? parseInt(hmsMatch[3], 10) : 0
+    const total = hours * 3600 + minutes * 60 + seconds
+    return total > 0 ? total : null
+  }
+
+  return null
+}
+
+/**
+ * Parses an optional start timestamp (in seconds) from a YouTube URL.
+ * Supports `?t=42`, `?t=42s`, `?t=1m30s`, `?t=1h2m3s`, `?start=90`, and `#t=42s`.
+ */
+export function parseYouTubeStartSeconds(rawUrl: string | null | undefined): number | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null
+  const trimmed = normalizeUrlCandidate(rawUrl)
+  if (!trimmed) return null
+
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return null
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return null
+  }
+
+  const fromQuery =
+    parseTimestampToken(parsed.searchParams.get('start')) ??
+    parseTimestampToken(parsed.searchParams.get('t'))
+  if (fromQuery !== null) {
+    return fromQuery
+  }
+
+  if (parsed.hash) {
+    const hashParams = new URLSearchParams(parsed.hash.replace(/^#/, ''))
+    const fromHash =
+      parseTimestampToken(hashParams.get('start')) ??
+      parseTimestampToken(hashParams.get('t'))
+    if (fromHash !== null) {
+      return fromHash
+    }
+  }
+
+  return null
+}
+
+/**
+ * Returns true if the URL is a valid YouTube Shorts link (`/shorts/<11-char-id>`).
+ */
+export function isYouTubeShortsUrl(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false
+  const trimmed = normalizeUrlCandidate(rawUrl)
+  if (!trimmed) return false
+
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return false
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false
+  }
+
+  const host = parsed.hostname.toLowerCase()
+  if (!YOUTUBE_HOSTS.has(host)) {
+    return false
+  }
+
+  const pathSegments = parsed.pathname.split('/').filter(Boolean)
+  return pathSegments.length >= 2 && pathSegments[0] === 'shorts' && isValidYouTubeVideoId(pathSegments[1])
+}
+
+/**
+ * Validates that an external link uses an explicit `http:` or `https:` protocol.
+ */
+export function isSafeExternalHttpUrl(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return false
+
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Resolves a validated privacy-enhanced YouTube embed URL (`youtube-nocookie.com`)
+ * along with metadata for player layout (Shorts vs widescreen) and safe external watch fallback.
+ */
+export function resolveYouTubeEmbed(
+  rawUrl: string | null | undefined,
+  options: ResolveYouTubeEmbedOptions = {}
+): ResolvedYouTubeEmbed | null {
+  const videoId = extractYouTubeVideoId(rawUrl)
+  if (!videoId) return null
+
+  const isShorts = isYouTubeShortsUrl(rawUrl)
+  const startSeconds = parseYouTubeStartSeconds(rawUrl)
+
+  const params = new URLSearchParams({
+    rel: '0',
+    playsinline: '1',
+    modestbranding: '1',
+  })
+
+  if (options.autoplay) {
+    params.set('autoplay', '1')
+  }
+
+  if (startSeconds !== null) {
+    params.set('start', String(startSeconds))
+  }
+
+  const embedUrl = `https://www.youtube-nocookie.com/embed/${videoId}?${params.toString()}`
+  const watchUrl = isShorts
+    ? `https://www.youtube.com/shorts/${videoId}`
+    : startSeconds !== null
+    ? `https://www.youtube.com/watch?v=${videoId}&t=${startSeconds}s`
+    : `https://www.youtube.com/watch?v=${videoId}`
+
+  return {
+    videoId,
+    embedUrl,
+    watchUrl,
+    isShorts,
+    startSeconds,
+  }
 }
 
 /**

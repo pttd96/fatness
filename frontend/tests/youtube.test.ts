@@ -3,7 +3,11 @@ import assert from 'node:assert/strict'
 import {
   extractYouTubeVideoId,
   getYouTubeThumbnailUrl,
+  isSafeExternalHttpUrl,
+  isYouTubeShortsUrl,
+  parseYouTubeStartSeconds,
   resolveExerciseThumbnail,
+  resolveYouTubeEmbed,
 } from '../src/lib/youtube.ts'
 
 describe('extractYouTubeVideoId', () => {
@@ -146,5 +150,100 @@ describe('resolveExerciseThumbnail', () => {
       youtube_url: 'https://example.com/not-youtube',
     })
     assert.equal(none, null)
+  })
+})
+
+describe('parseYouTubeStartSeconds', () => {
+  it('parses integer, suffixed, HMS, start, and hash timestamps', () => {
+    assert.equal(
+      parseYouTubeStartSeconds('https://www.youtube.com/watch?v=rT7DgCr-3pg&t=42'),
+      42
+    )
+    assert.equal(
+      parseYouTubeStartSeconds('https://www.youtube.com/watch?v=rT7DgCr-3pg&t=42s'),
+      42
+    )
+    assert.equal(
+      parseYouTubeStartSeconds('https://youtu.be/rT7DgCr-3pg?t=1m30s'),
+      90
+    )
+    assert.equal(
+      parseYouTubeStartSeconds('https://www.youtube.com/watch?v=rT7DgCr-3pg&t=1h2m3s'),
+      3723
+    )
+    assert.equal(
+      parseYouTubeStartSeconds('https://www.youtube.com/embed/rT7DgCr-3pg?start=75'),
+      75
+    )
+    assert.equal(
+      parseYouTubeStartSeconds('https://www.youtube.com/watch?v=rT7DgCr-3pg#t=2m5s'),
+      125
+    )
+  })
+
+  it('returns null for missing, zero, or invalid timestamps', () => {
+    assert.equal(parseYouTubeStartSeconds(null), null)
+    assert.equal(parseYouTubeStartSeconds('https://www.youtube.com/watch?v=rT7DgCr-3pg'), null)
+    assert.equal(parseYouTubeStartSeconds('https://www.youtube.com/watch?v=rT7DgCr-3pg&t=0s'), null)
+    assert.equal(parseYouTubeStartSeconds('https://www.youtube.com/watch?v=rT7DgCr-3pg&t=-10'), null)
+    assert.equal(parseYouTubeStartSeconds('https://www.youtube.com/watch?v=rT7DgCr-3pg&t=abc'), null)
+  })
+})
+
+describe('isYouTubeShortsUrl', () => {
+  it('detects valid YouTube Shorts links and rejects non-shorts or spoofed domains', () => {
+    assert.equal(
+      isYouTubeShortsUrl('https://www.youtube.com/shorts/FWJR5Ve8gkQ?feature=share'),
+      true
+    )
+    assert.equal(isYouTubeShortsUrl('https://m.youtube.com/shorts/FWJR5Ve8gkQ'), true)
+    assert.equal(isYouTubeShortsUrl('https://www.youtube.com/watch?v=FWJR5Ve8gkQ'), false)
+    assert.equal(isYouTubeShortsUrl('https://youtu.be/FWJR5Ve8gkQ'), false)
+    assert.equal(isYouTubeShortsUrl('https://evil-youtube.com/shorts/FWJR5Ve8gkQ'), false)
+    assert.equal(isYouTubeShortsUrl('https://www.youtube.com/shorts/short'), false)
+  })
+})
+
+describe('isSafeExternalHttpUrl', () => {
+  it('allows http/https URLs and rejects unsafe schemes', () => {
+    assert.equal(isSafeExternalHttpUrl('https://vimeo.com/123456'), true)
+    assert.equal(isSafeExternalHttpUrl('http://example.com/guide'), true)
+    assert.equal(isSafeExternalHttpUrl('javascript:alert(1)'), false)
+    assert.equal(isSafeExternalHttpUrl('data:text/html,<script>alert(1)</script>'), false)
+    assert.equal(isSafeExternalHttpUrl('not a url'), false)
+    assert.equal(isSafeExternalHttpUrl(null), false)
+  })
+})
+
+describe('resolveYouTubeEmbed', () => {
+  it('builds privacy-enhanced youtube-nocookie embed URL with optional autoplay and start time', () => {
+    const standard = resolveYouTubeEmbed('https://www.youtube.com/watch?v=rT7DgCr-3pg&t=1m15s')
+    assert.deepEqual(standard, {
+      videoId: 'rT7DgCr-3pg',
+      embedUrl:
+        'https://www.youtube-nocookie.com/embed/rT7DgCr-3pg?rel=0&playsinline=1&modestbranding=1&start=75',
+      watchUrl: 'https://www.youtube.com/watch?v=rT7DgCr-3pg&t=75s',
+      isShorts: false,
+      startSeconds: 75,
+    })
+
+    const autoplayShorts = resolveYouTubeEmbed(
+      'https://www.youtube.com/shorts/FWJR5Ve8gkQ?feature=share',
+      { autoplay: true }
+    )
+    assert.deepEqual(autoplayShorts, {
+      videoId: 'FWJR5Ve8gkQ',
+      embedUrl:
+        'https://www.youtube-nocookie.com/embed/FWJR5Ve8gkQ?rel=0&playsinline=1&modestbranding=1&autoplay=1',
+      watchUrl: 'https://www.youtube.com/shorts/FWJR5Ve8gkQ',
+      isShorts: true,
+      startSeconds: null,
+    })
+  })
+
+  it('returns null for non-YouTube or invalid URLs', () => {
+    assert.equal(resolveYouTubeEmbed('https://vimeo.com/123456789'), null)
+    assert.equal(resolveYouTubeEmbed('javascript:alert(1)'), null)
+    assert.equal(resolveYouTubeEmbed(null), null)
   })
 })

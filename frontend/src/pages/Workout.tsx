@@ -22,6 +22,7 @@ import { api } from '../lib/api'
 import { useAuth } from '../hooks/useAuth'
 import { SupersetConnector } from '../components/SupersetConnector'
 import { ExerciseThumbnail } from '../components/ExerciseThumbnail'
+import { ExerciseDetailModal } from '../components/ExerciseDetailModal'
 import { resolveExerciseThumbnail } from '../lib/youtube'
 import {
   buildDayBlocks,
@@ -51,6 +52,8 @@ import {
 } from '../lib/calorieCalculator'
 import type {
   BatchLogExerciseItem,
+  Exercise,
+  MuscleGroup,
   PlannedExerciseWithDetails,
   WeeklyPlanWithExercises,
 } from '../types'
@@ -92,6 +95,23 @@ export function Workout() {
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [brokenThumbIds, setBrokenThumbIds] = useState<Record<string, boolean>>({})
+  const [viewingExercise, setViewingExercise] = useState<{
+    exerciseId: string
+    initialExercise: Partial<Exercise>
+  } | null>(null)
+
+  const openExerciseVideo = (exercise: PlannedExerciseWithDetails) => {
+    setViewingExercise({
+      exerciseId: exercise.exercise_id,
+      initialExercise: {
+        id: exercise.exercise_id,
+        name: exercise.exercise_name,
+        exercise_type: exercise.exercise_type || 'strength',
+        muscle_group: (exercise.muscle_group as MuscleGroup | null) ?? null,
+        youtube_url: exercise.youtube_url,
+      },
+    })
+  }
 
   useEffect(() => {
     async function load() {
@@ -509,10 +529,9 @@ export function Workout() {
                       {exercise.youtube_url && (
                         resolveExerciseThumbnail({ youtube_url: exercise.youtube_url }) &&
                         !brokenThumbIds[exercise.id] ? (
-                          <a
-                            href={exercise.youtube_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
+                          <button
+                            type="button"
+                            onClick={() => openExerciseVideo(exercise)}
                             title={`Watch ${exercise.exercise_name} Form Tutorial`}
                             className="inline-flex items-center rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
                           >
@@ -529,18 +548,17 @@ export function Workout() {
                                 }))
                               }
                             />
-                          </a>
+                          </button>
                         ) : (
-                          <a
-                            href={exercise.youtube_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
+                          <button
+                            type="button"
+                            onClick={() => openExerciseVideo(exercise)}
                             title="Watch Form Tutorial"
                             className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-semibold bg-red-50 dark:bg-red-950/50 hover:bg-red-100 dark:hover:bg-red-900/60 text-red-700 dark:text-red-300 border border-red-200/80 dark:border-red-800/80 transition-colors"
                           >
                             <Youtube className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
                             <span className="hidden sm:inline">Form</span>
-                          </a>
+                          </button>
                         )
                       )}
 
@@ -974,6 +992,14 @@ export function Workout() {
           </div>
         </div>
       )}
+
+      {/* In-App Form Tutorial Video Modal */}
+      <ExerciseDetailModal
+        exerciseId={viewingExercise?.exerciseId ?? null}
+        initialExercise={viewingExercise?.initialExercise ?? null}
+        autoplay
+        onClose={() => setViewingExercise(null)}
+      />
     </div>
   )
 }

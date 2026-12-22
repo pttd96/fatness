@@ -21,8 +21,9 @@ When the user asks you to implement, modify, or debug a feature on any page, use
   - Helpers: [`frontend/src/lib/planBuilder.ts`](frontend/src/lib/planBuilder.ts)
   - Features: Unified Create New Plan & Edit Existing Plan (log-preserving `PUT` sync) for both Myself and Coach Clients (`/builder?clientId=...&mode=edit|new`), Split templates, Drag-and-drop block reordering (within & across days), Superset controls, Athlete log visibility, Roll Over to Next Week.
 - **Exercise Catalog / Movement Library:**
-  - File: [`frontend/src/pages/ExerciseCatalog.tsx`](frontend/src/pages/ExerciseCatalog.tsx)
-  - Features: Muscle group filters, Exercise search, Create/Edit exercise modal, YouTube video link.
+  - Files: [`frontend/src/pages/ExerciseCatalog.tsx`](frontend/src/pages/ExerciseCatalog.tsx), [`frontend/src/pages/ExerciseDetail.tsx`](frontend/src/pages/ExerciseDetail.tsx) (`/exercises/:id`)
+  - Components: [`frontend/src/components/ExerciseDetailModal.tsx`](frontend/src/components/ExerciseDetailModal.tsx), [`frontend/src/components/YouTubeEmbedPlayer.tsx`](frontend/src/components/YouTubeEmbedPlayer.tsx)
+  - Features: Muscle group filters, Exercise search, Create/Edit exercise modal, In-app YouTube video playback (modal + shareable detail page via `GET /exercises/:id`).
 - **User Settings & Profile:**
   - File: [`frontend/src/pages/Settings.tsx`](frontend/src/pages/Settings.tsx)
   - Features: Fitness level, Goals, Preferred split, Training days slider, Equipment notes.

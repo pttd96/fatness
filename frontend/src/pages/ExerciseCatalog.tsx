@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import {
   Activity,
   BookOpen,
   Edit2,
   ExternalLink,
   Filter,
+  Play,
   Plus,
   Search,
   Trash2,
@@ -18,6 +20,7 @@ import { api } from '../lib/api'
 import { MOCK_EXERCISES } from '../lib/mockData'
 import { extractYouTubeVideoId } from '../lib/youtube'
 import { ExerciseThumbnail } from '../components/ExerciseThumbnail'
+import { ExerciseDetailModal } from '../components/ExerciseDetailModal'
 import type { Exercise, ExerciseType, MuscleGroup } from '../types'
 import { useAuth } from '../hooks/useAuth'
 
@@ -51,6 +54,12 @@ export function ExerciseCatalog() {
   const [selectedFilter, setSelectedFilter] = useState<CatalogFilter>('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [loading, setLoading] = useState(true)
+
+  // Detail / Video Modal State
+  const [viewingExercise, setViewingExercise] = useState<{
+    exercise: Exercise
+    autoplay: boolean
+  } | null>(null)
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false)
@@ -288,35 +297,31 @@ export function ExerciseCatalog() {
           {filtered.map((ex) => (
             <div
               key={ex.id}
-              className="flex flex-col rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700 overflow-hidden transition-all group shadow-xs hover:shadow-lg relative"
+              onClick={() => setViewingExercise({ exercise: ex, autoplay: false })}
+              className="flex flex-col rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700 overflow-hidden transition-all group shadow-xs hover:shadow-lg relative cursor-pointer"
             >
               {/* Thumbnail Header */}
-              {ex.youtube_url ? (
-                <a
-                  href={ex.youtube_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title={`Watch ${ex.name} tutorial`}
-                  className="block focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
-                >
-                  <ExerciseThumbnail
-                    name={ex.name}
-                    exerciseType={ex.exercise_type}
-                    muscleGroup={ex.muscle_group}
-                    youtubeUrl={ex.youtube_url}
-                    variant="card"
-                  />
-                </a>
-              ) : (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setViewingExercise({
+                    exercise: ex,
+                    autoplay: Boolean(ex.youtube_url),
+                  })
+                }}
+                title={ex.youtube_url ? `Watch ${ex.name} tutorial` : `View ${ex.name} details`}
+                className="block w-full text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+              >
                 <ExerciseThumbnail
                   name={ex.name}
                   exerciseType={ex.exercise_type}
                   muscleGroup={ex.muscle_group}
-                  youtubeUrl={null}
+                  youtubeUrl={ex.youtube_url}
                   variant="card"
-                  showPlayOverlay={false}
+                  showPlayOverlay={Boolean(ex.youtube_url)}
                 />
-              )}
+              </button>
 
               <div className="flex flex-col justify-between flex-1 p-5">
                 <div>
@@ -339,27 +344,37 @@ export function ExerciseCatalog() {
                     {/* Actions: Edit & Delete (Coach Only) + Video (All) */}
                     <div className="flex items-center gap-1">
                       {ex.youtube_url && (
-                        <a
-                          href={ex.youtube_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setViewingExercise({ exercise: ex, autoplay: true })
+                          }}
                           className="text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 p-1.5 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors"
-                          title="Watch tutorial"
+                          title="Play tutorial video"
                         >
                           <Youtube className="w-4 h-4" />
-                        </a>
+                        </button>
                       )}
                       {isCoach && (
                         <>
                           <button
-                            onClick={() => openEditModal(ex)}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              openEditModal(ex)
+                            }}
                             className="text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-400 p-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-lg transition-colors"
                             title="Edit exercise"
                           >
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
                           <button
-                            onClick={() => handleDeleteExercise(ex)}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              handleDeleteExercise(ex)
+                            }}
                             disabled={deletingId === ex.id}
                             className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 p-1.5 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors"
                             title="Delete exercise"
@@ -387,23 +402,58 @@ export function ExerciseCatalog() {
                   )}
                 </div>
 
-                {ex.youtube_url && (
-                  <div className="mt-5 pt-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
-                    <a
-                      href={ex.youtube_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                <div className="mt-5 pt-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+                  {ex.youtube_url ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setViewingExercise({ exercise: ex, autoplay: true })
+                      }}
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:text-emerald-600 dark:hover:text-emerald-300 transition-colors"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      Watch form video
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setViewingExercise({ exercise: ex, autoplay: false })
+                      }}
                       className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors"
                     >
-                      Watch form video <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </div>
-                )}
+                      View details
+                    </button>
+                  )}
+
+                  <Link
+                    to={`/exercises/${ex.id}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    title="Open exercise page in new tab"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+                  >
+                    Open page
+                    <ExternalLink className="w-3 h-3" />
+                  </Link>
+                </div>
               </div>
             </div>
           ))}
         </div>
       )}
+
+      {/* Exercise Detail & In-App Video Player Modal */}
+      <ExerciseDetailModal
+        exerciseId={viewingExercise?.exercise.id ?? null}
+        initialExercise={viewingExercise?.exercise ?? null}
+        autoplay={viewingExercise?.autoplay ?? false}
+        onClose={() => setViewingExercise(null)}
+        onEdit={isCoach ? openEditModal : undefined}
+      />
 
       {/* Create / Edit Exercise Modal Popup (Coach Only) */}
       {isModalOpen && isCoach && (

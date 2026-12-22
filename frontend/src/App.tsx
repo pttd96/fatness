@@ -5,6 +5,7 @@ import { Dashboard } from './pages/Dashboard'
 import { Workout } from './pages/Workout'
 import { PlanBuilder } from './pages/PlanBuilder'
 import { ExerciseCatalog } from './pages/ExerciseCatalog'
+import { ExerciseDetail } from './pages/ExerciseDetail'
 import { Settings } from './pages/Settings'
 import { Login } from './pages/Login'
 import { CoachClients } from './pages/CoachClients'
@@ -98,6 +99,15 @@ export default function App() {
         element={
           <ProtectedRoute>
             <ExerciseCatalog />
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/exercises/:id"
+        element={
+          <ProtectedRoute>
+            <ExerciseDetail />
           </ProtectedRoute>
         }
       />
