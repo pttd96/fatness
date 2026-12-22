@@ -1,172 +1,130 @@
-import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle,
-  ArrowLeft,
-  ArrowUpDown,
-  Bookmark,
   BookmarkPlus,
   Calendar,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  ChevronUp,
-  Clock,
-  Copy,
-  Download,
   Dumbbell,
-  Edit3,
-  FolderOpen,
-  GripVertical,
   Layers,
-  Link2,
   Plus,
   Search,
-  SlidersHorizontal,
-  Sparkles,
   Trash2,
-  Unlink,
-  User,
   Users,
-  Wand2,
   X,
+  Zap,
 } from 'lucide-react'
 import { api } from '../lib/api'
-import { SupersetConnector } from '../components/SupersetConnector'
-import { PlanBuilderRow } from '../components/PlanBuilderRow'
-import { SavePlanModal } from '../components/SavePlanModal'
-import { SavedPlansDrawer } from '../components/SavedPlansDrawer'
+import { PlanListCard } from '../components/PlanListCard'
 import {
-  buildDayBlocks,
-  linkBlockWithNext,
-  moveMemberInSuperset,
-  normalizeDayOrder,
-  parseRestSecondsInput,
-  ungroupSuperset,
-  unlinkExercise,
-  updateExerciseRestSeconds,
-} from '../lib/supersets'
+  PlanEditorView,
+  type PlanEditorKind,
+  type PlanEditorSubmitPayload,
+} from '../components/PlanEditorView'
 import {
   builderDaysToCreatePayload,
   builderDaysToSavedPlanExercises,
   builderDaysToUpdatePayload,
-  computeDayStats,
-  fromSupersetAdapters,
+  computePlanProgress,
   getMondayOfCurrentWeek,
   mapTemplateDays,
-  moveBlockAcrossDays,
-  moveSingleExerciseToDay,
   normalizeSplitType,
   planToBuilderDays,
   savedPlanToBuilderDays,
-  serializeBuilderDraft,
   SPLIT_TEMPLATES,
-  toSupersetAdapters,
   type BuilderDay,
-  type BuilderExercise,
-  type BuilderSupersetAdapter,
 } from '../lib/planBuilder'
 import { MOCK_EXERCISES } from '../lib/mockData'
+import { useAuth } from '../hooks/useAuth'
 import type {
   ClientLookupResponse,
   Exercise,
-  ExerciseType,
   SavedPlanSummary,
+  SavedPlanWithExercises,
   SplitType,
   WeeklyPlanWithExercises,
 } from '../types'
-import { useAuth } from '../hooks/useAuth'
 
-const SPLIT_OPTIONS: { value: SplitType; label: string }[] = [
-  { value: 'push_pull_legs', label: 'Push Pull Legs' },
-  { value: 'upper_lower', label: 'Upper Lower' },
-  { value: 'bro_split', label: 'Bro Split' },
-  { value: 'full_body', label: 'Full Body' },
-  { value: 'custom', label: 'Custom' },
-]
+interface EditorSession {
+  key: string
+  kind: PlanEditorKind
+  savedPlanId?: string | null
+  activePlanId?: string | null
+  initialName: string
+  initialDescription: string | null
+  initialSplitType: SplitType
+  initialWeekStart: string
+  initialSetActive: boolean
+  initialDays: BuilderDay[]
+  client?: ClientLookupResponse | null
+}
+
+type DeleteTarget =
+  | { type: 'saved_inactive'; savedPlan: SavedPlanSummary }
+  | { type: 'active_saved'; savedPlan: SavedPlanSummary; activePlan: WeeklyPlanWithExercises }
+  | { type: 'active_unsaved'; activePlan: WeeklyPlanWithExercises }
+
+function formatSplitTitle(splitType: string): string {
+  return splitType
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (ch) => ch.toUpperCase())
+}
 
 export function PlanBuilder() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
-  const { isCoach } = useAuth()
+  const { user, isCoach } = useAuth()
 
-  // URL query parameters
   const urlMode = searchParams.get('mode') // 'edit' | 'new' | null
   const urlClientId = isCoach ? searchParams.get('clientId') : null
   const urlRolledOver = searchParams.get('rolledOver') === '1'
 
-  // Core Builder State
-  const [builderMode, setBuilderMode] = useState<'edit' | 'create'>(
-    urlMode === 'new' ? 'create' : 'edit'
-  )
-  const [editingPlan, setEditingPlan] = useState<WeeklyPlanWithExercises | null>(null)
-  const [personalPlan, setPersonalPlan] = useState<WeeklyPlanWithExercises | null>(null)
-
-  const [splitType, setSplitType] = useState<SplitType>('push_pull_legs')
-  const [weekStart, setWeekStart] = useState<string>(() => getMondayOfCurrentWeek())
-  const [days, setDays] = useState<BuilderDay[]>(SPLIT_TEMPLATES.push_pull_legs)
+  // Core Data State
+  const [loading, setLoading] = useState(true)
   const [exercisesList, setExercisesList] = useState<Exercise[]>(MOCK_EXERCISES)
   const catalogRef = useRef<Exercise[]>(MOCK_EXERCISES)
 
-  // UX Chrome State: Collapsible Setup Drawer, Day Focus Filter, Collapsed Days, Dirty Tracking
-  const [setupOpen, setSetupOpen] = useState<boolean>(urlMode === 'new')
-  const [focusedDayIndex, setFocusedDayIndex] = useState<number | null>(null)
-  const [collapsedDays, setCollapsedDays] = useState<Record<number, boolean>>({})
-  const [savedSnapshot, setSavedSnapshot] = useState<string>('')
+  const [personalPlan, setPersonalPlan] = useState<WeeklyPlanWithExercises | null>(null)
+  const [savedPlans, setSavedPlans] = useState<SavedPlanSummary[]>([])
+  const [savedCount, setSavedCount] = useState(0)
+  const [savedLimit, setSavedLimit] = useState<number>(isCoach ? 20 : 5)
+  const [coachClients, setCoachClients] = useState<ClientLookupResponse[]>([])
 
-  // Loading & Action States
-  const [loadingContext, setLoadingContext] = useState(true)
+  // Collapsible Plan Preview State
+  const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({})
+  const [savedDetailsCache, setSavedDetailsCache] = useState<Record<string, SavedPlanWithExercises>>(
+    {}
+  )
+  const [loadingDetailIds, setLoadingDetailIds] = useState<Record<string, boolean>>({})
+
+  // Focused Editor State (null = Plans List Hub View)
+  const [editorSession, setEditorSession] = useState<EditorSession | null>(null)
+
+  // Feedback & Action States
   const [saving, setSaving] = useState(false)
   const [rollingOver, setRollingOver] = useState(false)
   const [bannerNotice, setBannerNotice] = useState<string | null>(null)
   const [errorBanner, setErrorBanner] = useState<string | null>(null)
 
-  // Coach Recipient State
-  const [assignTarget, setAssignTarget] = useState<'myself' | 'client'>(
-    urlClientId ? 'client' : 'myself'
-  )
-  const [coachClients, setCoachClients] = useState<ClientLookupResponse[]>([])
-  const [selectedClient, setSelectedClient] = useState<ClientLookupResponse | null>(null)
-  const [clientSearchEmail, setClientSearchEmail] = useState('')
-  const [searchingClient, setSearchingClient] = useState(false)
-  const [searchError, setSearchError] = useState<string | null>(null)
-  const [showConfirmModal, setShowConfirmModal] = useState(false)
+  // Lightweight Hub Modals
+  const [activatingPlan, setActivatingPlan] = useState<SavedPlanSummary | null>(null)
+  const [activateWeekStart, setActivateWeekStart] = useState<string>(() => getMondayOfCurrentWeek())
+  const [activating, setActivating] = useState(false)
 
-  // Saved Plans Collection State
-  const [savedPlans, setSavedPlans] = useState<SavedPlanSummary[]>([])
-  const [savedPlansCount, setSavedPlansCount] = useState(0)
-  const [savedPlansLimit, setSavedPlansLimit] = useState<number>(isCoach ? 20 : 5)
-  const [loadingSavedPlans, setLoadingSavedPlans] = useState(false)
-  const [loadingSavedPlanId, setLoadingSavedPlanId] = useState<string | null>(null)
-  const [deletingSavedPlanId, setDeletingSavedPlanId] = useState<string | null>(null)
-  const [isSavedPlansDrawerOpen, setIsSavedPlansDrawerOpen] = useState(false)
-  const [isSavePlanModalOpen, setIsSavePlanModalOpen] = useState(false)
-  const [linkedSavedPlan, setLinkedSavedPlan] = useState<{
-    id: string
-    name: string
-    description: string | null
-  } | null>(null)
-  const [pendingLoadPlan, setPendingLoadPlan] = useState<SavedPlanSummary | null>(null)
-  const skipNextUrlSyncRef = useRef(false)
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null)
+  const [deleting, setDeleting] = useState(false)
 
-  // Drag & Drop State (block-level so supersets never split)
-  const [draggedBlock, setDraggedBlock] = useState<{
-    dayIndex: number
-    blockIndex: number
-    label: string
-  } | null>(null)
-  const [dragOverTarget, setDragOverTarget] = useState<{
-    dayIndex: number
-    blockIndex?: number
-    isEndZone?: boolean
-  } | null>(null)
+  const [showQuickSaveModal, setShowQuickSaveModal] = useState(false)
+  const [quickSaveName, setQuickSaveName] = useState('')
+  const [quickSaveDesc, setQuickSaveDesc] = useState('')
+  const [quickSaving, setQuickSaving] = useState(false)
 
-  const currentSnapshot = useMemo(
-    () => serializeBuilderDraft(weekStart, splitType, days),
-    [weekStart, splitType, days]
-  )
-  const isDirty = savedSnapshot !== '' && currentSnapshot !== savedSnapshot
+  const [assigningPlan, setAssigningPlan] = useState<SavedPlanSummary | null>(null)
+  const [assignClientId, setAssignClientId] = useState('')
+  const [assignLookupEmail, setAssignLookupEmail] = useState('')
+  const [assignSearching, setAssignSearching] = useState(false)
+  const [assignError, setAssignError] = useState<string | null>(null)
 
   const showNotice = useCallback((msg: string) => {
     setBannerNotice(msg)
@@ -175,77 +133,32 @@ export function PlanBuilder() {
     }, 4500)
   }, [])
 
-  const refreshSavedPlans = useCallback(async () => {
-    setLoadingSavedPlans(true)
-    try {
-      const resp = await api.savedPlans.list()
+  const fetchHubData = useCallback(async () => {
+    const [ownPlanResult, savedRespResult] = await Promise.allSettled([
+      api.plans.getCurrent(),
+      api.savedPlans.list(),
+    ])
+
+    const ownPlan = ownPlanResult.status === 'fulfilled' ? ownPlanResult.value : null
+    setPersonalPlan(ownPlan)
+
+    if (savedRespResult.status === 'fulfilled') {
+      const resp = savedRespResult.value
       setSavedPlans(resp.items || [])
-      setSavedPlansCount(resp.count ?? (resp.items?.length || 0))
-      setSavedPlansLimit(resp.limit ?? (isCoach ? 20 : 5))
-    } catch (err) {
-      console.error('Failed to load saved plans:', err)
-    } finally {
-      setLoadingSavedPlans(false)
+      setSavedCount(resp.count ?? (resp.items?.length || 0))
+      setSavedLimit(resp.limit ?? (isCoach ? 20 : 5))
+      return { ownPlan, savedItems: resp.items || [] }
     }
+
+    return { ownPlan, savedItems: [] as SavedPlanSummary[] }
   }, [isCoach])
 
+  // Initial Load & Deep-Link Handling
   useEffect(() => {
-    refreshSavedPlans()
-  }, [refreshSavedPlans])
-
-  const hydrateFromExistingPlan = useCallback((plan: WeeklyPlanWithExercises) => {
-    const nextSplit = normalizeSplitType(plan.split_type)
-    const hydratedDays = planToBuilderDays(plan)
-    const finalDays =
-      hydratedDays.length > 0
-        ? hydratedDays
-        : [{ dayIndex: 1, dayLabel: 'Day 1', exercises: [] }]
-
-    setBuilderMode('edit')
-    setEditingPlan(plan)
-    setLinkedSavedPlan(null)
-    setWeekStart(plan.week_start)
-    setSplitType(nextSplit)
-    setDays(finalDays)
-    setSavedSnapshot(serializeBuilderDraft(plan.week_start, nextSplit, finalDays))
-    setFocusedDayIndex(null)
-    setCollapsedDays({})
-    setSetupOpen(false) // Auto-collapse setup drawer in Edit Mode so Day #1 starts above the fold
-    setErrorBanner(null)
-  }, [])
-
-  const hydrateForNewPlan = useCallback((catalog: Exercise[], preferredSplit?: string | null) => {
-    const chosenSplit = normalizeSplitType(preferredSplit || 'push_pull_legs')
-    const nextWeek = getMondayOfCurrentWeek()
-    const nextDays =
-      chosenSplit === 'custom'
-        ? []
-        : mapTemplateDays(SPLIT_TEMPLATES[chosenSplit] || [], catalog)
-
-    setBuilderMode('create')
-    setEditingPlan(null)
-    setLinkedSavedPlan(null)
-    setWeekStart(nextWeek)
-    setSplitType(chosenSplit)
-    setDays(nextDays)
-    setSavedSnapshot(serializeBuilderDraft(nextWeek, chosenSplit, nextDays))
-    setFocusedDayIndex(null)
-    setCollapsedDays({})
-    setSetupOpen(true) // Auto-expand setup drawer in Create Mode for week & template selection
-    setErrorBanner(null)
-  }, [])
-
-  // Initial data load (catalog + personal/client context based on URL params)
-  useEffect(() => {
-    if (skipNextUrlSyncRef.current) {
-      skipNextUrlSyncRef.current = false
-      return
-    }
-
     let cancelled = false
 
     async function init() {
-      setLoadingContext(true)
+      setLoading(true)
       setErrorBanner(null)
 
       let catalog: Exercise[] = MOCK_EXERCISES
@@ -267,56 +180,99 @@ export function PlanBuilder() {
           .then((clients) => {
             if (!cancelled) setCoachClients(clients || [])
           })
-          .catch((err) => {
-            console.error('Failed to load coach clients:', err)
-          })
+          .catch((err) => console.error('Failed to load coach clients:', err))
       }
 
-      let ownPlan: WeeklyPlanWithExercises | null = null
-      try {
-        ownPlan = await api.plans.getCurrent()
-      } catch {
-        ownPlan = null
-      }
+      const { ownPlan, savedItems } = await fetchHubData()
       if (cancelled) return
-      setPersonalPlan(ownPlan)
 
+      // Deep-link: Coach editing or creating a Client's plan (/builder?clientId=...)
       if (isCoach && urlClientId) {
-        setAssignTarget('client')
         try {
           const client = await api.coach.getClient(urlClientId)
           if (cancelled) return
-          setSelectedClient(client)
-          setClientSearchEmail(client.email || '')
 
           if (urlMode !== 'new' && client.active_plan) {
-            hydrateFromExistingPlan(client.active_plan)
+            const hydrated = planToBuilderDays(client.active_plan)
+            setEditorSession({
+              key: `coach-edit-${client.client_id}-${client.active_plan.id}`,
+              kind: 'coach_edit_client',
+              activePlanId: client.active_plan.id,
+              initialName: '',
+              initialDescription: null,
+              initialSplitType: normalizeSplitType(client.active_plan.split_type),
+              initialWeekStart: client.active_plan.week_start,
+              initialSetActive: true,
+              initialDays:
+                hydrated.length > 0
+                  ? hydrated
+                  : [{ dayIndex: 1, dayLabel: 'Day 1', exercises: [] }],
+              client,
+            })
             if (urlRolledOver) {
               showNotice(
                 `Plan rolled over to week of ${client.active_plan.week_start}! Adjust targets below and save.`
               )
             }
           } else {
-            hydrateForNewPlan(catalog, client.split_type)
+            const chosenSplit = normalizeSplitType(client.split_type || 'push_pull_legs')
+            setEditorSession({
+              key: `coach-new-${client.client_id}-${Date.now()}`,
+              kind: 'coach_create_client',
+              initialName: '',
+              initialDescription: null,
+              initialSplitType: chosenSplit,
+              initialWeekStart: getMondayOfCurrentWeek(),
+              initialSetActive: true,
+              initialDays:
+                chosenSplit === 'custom'
+                  ? []
+                  : mapTemplateDays(SPLIT_TEMPLATES[chosenSplit] || [], catalog),
+              client,
+            })
           }
         } catch (err: any) {
           if (!cancelled) {
-            setSearchError(err.message || 'Failed to load client details.')
-            hydrateForNewPlan(catalog)
+            setErrorBanner(err?.message || 'Failed to load client details.')
+            setEditorSession(null)
           }
         }
+      } else if (urlMode === 'edit' && ownPlan) {
+        // Deep-link from Dashboard "Edit Plan"
+        const matchedSaved = savedItems.find((sp) => sp.id === ownPlan.saved_plan_id) || null
+        const hydrated = planToBuilderDays(ownPlan)
+        setEditorSession({
+          key: `personal-edit-${ownPlan.id}`,
+          kind: matchedSaved ? 'edit_active_saved' : 'edit_active_unsaved',
+          savedPlanId: matchedSaved?.id ?? null,
+          activePlanId: ownPlan.id,
+          initialName: matchedSaved?.name || formatSplitTitle(ownPlan.split_type),
+          initialDescription: matchedSaved?.description ?? null,
+          initialSplitType: normalizeSplitType(ownPlan.split_type),
+          initialWeekStart: ownPlan.week_start,
+          initialSetActive: true,
+          initialDays:
+            hydrated.length > 0 ? hydrated : [{ dayIndex: 1, dayLabel: 'Day 1', exercises: [] }],
+        })
+      } else if (urlMode === 'new') {
+        // Deep-link from Dashboard "New Split" / "Build Your Workout Plan"
+        const defaultSplit: SplitType = 'push_pull_legs'
+        setEditorSession({
+          key: `personal-new-${Date.now()}`,
+          kind: 'create_personal',
+          initialName: '',
+          initialDescription: null,
+          initialSplitType: defaultSplit,
+          initialWeekStart: getMondayOfCurrentWeek(),
+          initialSetActive: true,
+          initialDays: mapTemplateDays(SPLIT_TEMPLATES[defaultSplit] || [], catalog),
+        })
       } else {
-        setAssignTarget('myself')
-        setSelectedClient(null)
-        if (urlMode !== 'new' && ownPlan) {
-          hydrateFromExistingPlan(ownPlan)
-        } else {
-          hydrateForNewPlan(catalog)
-        }
+        setEditorSession(null)
       }
 
       if (!cancelled) {
-        setLoadingContext(false)
+        setLoading(false)
       }
     }
 
@@ -324,875 +280,601 @@ export function PlanBuilder() {
     return () => {
       cancelled = true
     }
-  }, [
-    isCoach,
-    urlClientId,
-    urlMode,
-    urlRolledOver,
-    hydrateFromExistingPlan,
-    hydrateForNewPlan,
-    showNotice,
-  ])
+  }, [isCoach, urlClientId, urlMode, urlRolledOver, fetchHubData, showNotice])
 
-  const activeRecipientPlan: WeeklyPlanWithExercises | null =
-    isCoach && assignTarget === 'client' ? selectedClient?.active_plan ?? null : personalPlan
+  // Determine whether the active personal weekly plan matches one of the user's saved plans
+  const activeLinkedSavedPlan = useMemo(() => {
+    if (!personalPlan?.saved_plan_id) return null
+    return savedPlans.find((sp) => sp.id === personalPlan.saved_plan_id) || null
+  }, [personalPlan, savedPlans])
 
-  const handleSwitchTarget = (nextTarget: 'myself' | 'client') => {
-    if (nextTarget === assignTarget) return
-    setAssignTarget(nextTarget)
-    setSearchError(null)
+  const inactiveSavedPlans = useMemo(() => {
+    if (!activeLinkedSavedPlan) return savedPlans
+    return savedPlans.filter((sp) => sp.id !== activeLinkedSavedPlan.id)
+  }, [savedPlans, activeLinkedSavedPlan])
+
+  const activeDays = useMemo(() => planToBuilderDays(personalPlan), [personalPlan])
+  const activeProgress = useMemo(() => computePlanProgress(personalPlan), [personalPlan])
+  const canCreateMoreSaved = savedCount < savedLimit
+  const quotaPercent = savedLimit > 0 ? Math.min(100, Math.round((savedCount / savedLimit) * 100)) : 100
+
+  // Lazy-load full saved plan exercises when expanding an inactive saved plan card
+  const ensureSavedPlanDetails = useCallback(
+    async (planId: string): Promise<SavedPlanWithExercises | null> => {
+      if (savedDetailsCache[planId]) {
+        return savedDetailsCache[planId]
+      }
+      setLoadingDetailIds((prev) => ({ ...prev, [planId]: true }))
+      try {
+        const full = await api.savedPlans.get(planId)
+        setSavedDetailsCache((prev) => ({ ...prev, [planId]: full }))
+        return full
+      } catch (err: any) {
+        setErrorBanner(err?.message || 'Failed to load plan details.')
+        return null
+      } finally {
+        setLoadingDetailIds((prev) => ({ ...prev, [planId]: false }))
+      }
+    },
+    [savedDetailsCache]
+  )
+
+  const handleToggleExpand = async (key: string, savedPlanIdToFetch?: string) => {
+    const willExpand = !expandedKeys[key]
+    setExpandedKeys((prev) => ({ ...prev, [key]: willExpand }))
+    if (willExpand && savedPlanIdToFetch && !savedDetailsCache[savedPlanIdToFetch]) {
+      await ensureSavedPlanDetails(savedPlanIdToFetch)
+    }
+  }
+
+  // Open Editor Flows
+  const handleOpenCreatePersonal = () => {
+    setErrorBanner(null)
+    const defaultSplit: SplitType = 'push_pull_legs'
+    setEditorSession({
+      key: `create-personal-${Date.now()}`,
+      kind: 'create_personal',
+      initialName: '',
+      initialDescription: null,
+      initialSplitType: defaultSplit,
+      initialWeekStart: getMondayOfCurrentWeek(),
+      initialSetActive: !personalPlan,
+      initialDays: mapTemplateDays(SPLIT_TEMPLATES[defaultSplit] || [], catalogRef.current),
+    })
+  }
+
+  const handleOpenEditActive = () => {
+    if (!personalPlan) return
+    setErrorBanner(null)
+    const hydrated = planToBuilderDays(personalPlan)
+    setEditorSession({
+      key: `edit-active-${personalPlan.id}-${Date.now()}`,
+      kind: activeLinkedSavedPlan ? 'edit_active_saved' : 'edit_active_unsaved',
+      savedPlanId: activeLinkedSavedPlan?.id ?? null,
+      activePlanId: personalPlan.id,
+      initialName: activeLinkedSavedPlan?.name || formatSplitTitle(personalPlan.split_type),
+      initialDescription: activeLinkedSavedPlan?.description ?? null,
+      initialSplitType: normalizeSplitType(personalPlan.split_type),
+      initialWeekStart: personalPlan.week_start,
+      initialSetActive: true,
+      initialDays:
+        hydrated.length > 0 ? hydrated : [{ dayIndex: 1, dayLabel: 'Day 1', exercises: [] }],
+    })
+  }
+
+  const handleOpenEditSaved = async (summary: SavedPlanSummary) => {
+    setErrorBanner(null)
+    const full = await ensureSavedPlanDetails(summary.id)
+    if (!full) return
+    const hydrated = savedPlanToBuilderDays(full)
+    setEditorSession({
+      key: `edit-saved-${full.id}-${Date.now()}`,
+      kind: 'edit_saved',
+      savedPlanId: full.id,
+      initialName: full.name,
+      initialDescription: full.description,
+      initialSplitType: normalizeSplitType(full.split_type),
+      initialWeekStart: getMondayOfCurrentWeek(),
+      initialSetActive: false,
+      initialDays:
+        hydrated.length > 0 ? hydrated : [{ dayIndex: 1, dayLabel: 'Day 1', exercises: [] }],
+    })
+  }
+
+  const handleCloseEditor = () => {
+    if (
+      editorSession?.kind === 'coach_edit_client' ||
+      editorSession?.kind === 'coach_create_client'
+    ) {
+      const clientEmail = editorSession.client?.email
+      navigate(clientEmail ? `/coach?email=${encodeURIComponent(clientEmail)}` : '/coach')
+      return
+    }
+    setEditorSession(null)
+    setErrorBanner(null)
+    if (urlMode || urlClientId) {
+      setSearchParams({}, { replace: true })
+    }
+  }
+
+  // Editor Submit Handler (Unified for all 6 editor kinds)
+  const handleEditorSubmit = async (payload: PlanEditorSubmitPayload) => {
+    if (!editorSession) return
+    setSaving(true)
     setErrorBanner(null)
 
-    if (nextTarget === 'myself') {
-      setSelectedClient(null)
-      setClientSearchEmail('')
-      setSearchParams(personalPlan ? { mode: 'edit' } : { mode: 'new' }, { replace: true })
-      if (personalPlan) {
-        hydrateFromExistingPlan(personalPlan)
-      } else {
-        hydrateForNewPlan(catalogRef.current)
-      }
-    } else {
-      setSearchParams({ mode: 'new' }, { replace: true })
-      hydrateForNewPlan(catalogRef.current)
-      setSetupOpen(true)
-    }
-  }
-
-  const activateClient = async (client: ClientLookupResponse) => {
-    setSearchError(null)
-    setSelectedClient(client)
-    setClientSearchEmail(client.email || '')
-
-    if (client.active_plan) {
-      setSearchParams({ clientId: client.client_id, mode: 'edit' }, { replace: true })
-      hydrateFromExistingPlan(client.active_plan)
-    } else {
-      setSearchParams({ clientId: client.client_id, mode: 'new' }, { replace: true })
-      hydrateForNewPlan(catalogRef.current, client.split_type)
-    }
-  }
-
-  const handleSelectClientFromDropdown = async (clientId: string) => {
-    setSearchError(null)
-    if (!clientId) {
-      setSelectedClient(null)
-      setClientSearchEmail('')
-      hydrateForNewPlan(catalogRef.current)
-      return
-    }
-
     try {
-      setLoadingContext(true)
-      const fresh = await api.coach.getClient(clientId)
-      await activateClient(fresh)
-    } catch {
-      const cached = coachClients.find((c) => c.client_id === clientId)
-      if (cached) {
-        await activateClient(cached)
+      if (editorSession.kind === 'coach_edit_client' && editorSession.client && editorSession.activePlanId) {
+        await api.coach.updatePlan(editorSession.client.client_id, editorSession.activePlanId, {
+          week_start: payload.weekStart,
+          split_type: payload.splitType,
+          exercises: builderDaysToUpdatePayload(payload.days),
+        })
+        const nextUrl = editorSession.client.email
+          ? `/coach?email=${encodeURIComponent(editorSession.client.email)}`
+          : '/coach'
+        navigate(nextUrl)
+        return
       }
-    } finally {
-      setLoadingContext(false)
-    }
-  }
 
-  const handleLookupClient = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault()
-    const email = clientSearchEmail.trim()
-    if (!email) return
-    setSearchingClient(true)
-    setSearchError(null)
-    try {
-      const data = await api.coach.lookupClient(email)
-      await activateClient(data)
+      if (editorSession.kind === 'coach_create_client' && editorSession.client) {
+        await api.coach.createOrUpdatePlan(editorSession.client.client_id, {
+          week_start: payload.weekStart,
+          split_type: payload.splitType,
+          exercises: builderDaysToCreatePayload(payload.days),
+        })
+        const nextUrl = editorSession.client.email
+          ? `/coach?email=${encodeURIComponent(editorSession.client.email)}`
+          : '/coach'
+        navigate(nextUrl)
+        return
+      }
+
+      if (editorSession.kind === 'create_personal') {
+        let createdSavedId: string | null = null
+        if (canCreateMoreSaved) {
+          const created = await api.savedPlans.create({
+            name: payload.name,
+            description: payload.description,
+            split_type: payload.splitType,
+            exercises: builderDaysToSavedPlanExercises(payload.days),
+          })
+          createdSavedId = created.id
+          setSavedDetailsCache((prev) => ({ ...prev, [created.id]: created }))
+        }
+
+        if (payload.setActive) {
+          await api.plans.create({
+            week_start: payload.weekStart,
+            split_type: payload.splitType,
+            saved_plan_id: createdSavedId,
+            exercises: builderDaysToCreatePayload(payload.days),
+          })
+        }
+
+        await fetchHubData()
+        setEditorSession(null)
+        setSearchParams({}, { replace: true })
+        showNotice(
+          payload.setActive
+            ? createdSavedId
+              ? `Saved "${payload.name}" and activated for week of ${payload.weekStart}!`
+              : `Activated plan for week of ${payload.weekStart} (Not Saved — collection limit reached).`
+            : `Saved "${payload.name}" to your plans!`
+        )
+        return
+      }
+
+      if (editorSession.kind === 'edit_saved' && editorSession.savedPlanId) {
+        const updated = await api.savedPlans.update(editorSession.savedPlanId, {
+          name: payload.name,
+          description: payload.description,
+          split_type: payload.splitType,
+          exercises: builderDaysToSavedPlanExercises(payload.days),
+        })
+        setSavedDetailsCache((prev) => ({ ...prev, [updated.id]: updated }))
+
+        if (payload.setActive) {
+          await api.plans.create({
+            week_start: payload.weekStart,
+            split_type: payload.splitType,
+            saved_plan_id: updated.id,
+            exercises: builderDaysToCreatePayload(payload.days),
+          })
+        }
+
+        await fetchHubData()
+        setEditorSession(null)
+        setSearchParams({}, { replace: true })
+        showNotice(
+          payload.setActive
+            ? `Updated "${updated.name}" and set active for week of ${payload.weekStart}!`
+            : `Updated "${updated.name}"!`
+        )
+        return
+      }
+
+      if (
+        editorSession.kind === 'edit_active_saved' &&
+        editorSession.activePlanId &&
+        editorSession.savedPlanId
+      ) {
+        // Sync both: log-preserving PUT on active weekly plan + PUT on saved plan template
+        const [_, updatedSaved] = await Promise.all([
+          api.plans.update(editorSession.activePlanId, {
+            week_start: payload.weekStart,
+            split_type: payload.splitType,
+            saved_plan_id: editorSession.savedPlanId,
+            exercises: builderDaysToUpdatePayload(payload.days),
+          }),
+          api.savedPlans.update(editorSession.savedPlanId, {
+            name: payload.name,
+            description: payload.description,
+            split_type: payload.splitType,
+            exercises: builderDaysToSavedPlanExercises(payload.days),
+          }),
+        ])
+        setSavedDetailsCache((prev) => ({ ...prev, [updatedSaved.id]: updatedSaved }))
+        await fetchHubData()
+        setEditorSession(null)
+        setSearchParams({}, { replace: true })
+        showNotice(`Saved changes to "${updatedSaved.name}" (active week & saved plan synced).`)
+        return
+      }
+
+      if (editorSession.kind === 'edit_active_unsaved' && editorSession.activePlanId) {
+        let linkedSavedId: string | undefined = undefined
+        if (payload.saveCopyToLibrary) {
+          const created = await api.savedPlans.create({
+            name: payload.name,
+            description: payload.description,
+            split_type: payload.splitType,
+            exercises: builderDaysToSavedPlanExercises(payload.days),
+          })
+          linkedSavedId = created.id
+          setSavedDetailsCache((prev) => ({ ...prev, [created.id]: created }))
+        }
+
+        await api.plans.update(editorSession.activePlanId, {
+          week_start: payload.weekStart,
+          split_type: payload.splitType,
+          ...(linkedSavedId ? { saved_plan_id: linkedSavedId } : {}),
+          exercises: builderDaysToUpdatePayload(payload.days),
+        })
+
+        await fetchHubData()
+        setEditorSession(null)
+        setSearchParams({}, { replace: true })
+        showNotice(
+          linkedSavedId
+            ? `Updated active plan and saved "${payload.name}" to your collection!`
+            : 'Saved changes to your active plan!'
+        )
+      }
     } catch (err: any) {
-      setSearchError(err.message || 'Client not found')
-      setSelectedClient(null)
+      setErrorBanner(err?.message || 'Failed to save plan.')
     } finally {
-      setSearchingClient(false)
+      setSaving(false)
     }
   }
 
-  const handleSwitchBuilderMode = (nextMode: 'edit' | 'create') => {
-    if (nextMode === builderMode) return
-    if (nextMode === 'edit') {
-      if (!activeRecipientPlan) return
-      const params: Record<string, string> = { mode: 'edit' }
-      if (isCoach && assignTarget === 'client' && selectedClient) {
-        params.clientId = selectedClient.client_id
-      }
-      setSearchParams(params, { replace: true })
-      hydrateFromExistingPlan(activeRecipientPlan)
-    } else {
-      const params: Record<string, string> = { mode: 'new' }
-      if (isCoach && assignTarget === 'client' && selectedClient) {
-        params.clientId = selectedClient.client_id
-      }
-      setSearchParams(params, { replace: true })
-      hydrateForNewPlan(
-        catalogRef.current,
-        assignTarget === 'client' ? selectedClient?.split_type : null
-      )
-    }
-  }
-
-  const handleApplyTemplate = (type: SplitType) => {
-    setSplitType(type)
-    if (builderMode === 'edit') return
-    if (type === 'custom') {
-      setDays([])
-      setFocusedDayIndex(null)
-      return
-    }
-    const template = SPLIT_TEMPLATES[type] || []
-    setDays(mapTemplateDays(template, exercisesList))
-    setFocusedDayIndex(null)
-    setCollapsedDays({})
-  }
-
-  // Day CRUD & Collapse Helpers
-  const handleAddDay = () => {
-    const nextIndex = days.reduce((max, d) => Math.max(max, d.dayIndex), 0) + 1
-    setDays((prev) => [
-      ...prev,
-      {
-        dayIndex: nextIndex,
-        dayLabel: `Day ${nextIndex}`,
-        exercises: [],
-      },
-    ])
-    setCollapsedDays((prev) => ({ ...prev, [nextIndex]: false }))
-    if (focusedDayIndex !== null) {
-      setFocusedDayIndex(nextIndex)
-    }
-  }
-
-  const handleRemoveDay = (dayIndexToRemove: number) => {
-    const targetDay = days.find((d) => d.dayIndex === dayIndexToRemove)
-    if (!targetDay) return
-    const hasLogged = targetDay.exercises.some(
-      (ex) => Boolean(ex.actualLog) || ex.status === 'completed'
-    )
-    if (
-      hasLogged &&
-      !confirm(
-        `"${targetDay.dayLabel}" contains logged workout entries. Removing this day will permanently delete those logs when you save. Continue?`
-      )
-    ) {
-      return
-    }
-    setDays((prev) =>
-      prev
-        .filter((d) => d.dayIndex !== dayIndexToRemove)
-        .map((d, i) => ({ ...d, dayIndex: i + 1 }))
-    )
-    if (focusedDayIndex === dayIndexToRemove) {
-      setFocusedDayIndex(null)
-    }
-  }
-
-  const handleDayLabelChange = (dayIndex: number, newLabel: string) => {
-    setDays((prev) =>
-      prev.map((d) => (d.dayIndex === dayIndex ? { ...d, dayLabel: newLabel } : d))
-    )
-  }
-
-  const toggleDayCollapse = (dayIndex: number) => {
-    setCollapsedDays((prev) => ({ ...prev, [dayIndex]: !prev[dayIndex] }))
-  }
-
-  const allCollapsed = days.length > 0 && days.every((d) => Boolean(collapsedDays[d.dayIndex]))
-
-  const handleToggleCollapseAll = () => {
-    if (allCollapsed) {
-      setCollapsedDays({})
-    } else {
-      const next: Record<number, boolean> = {}
-      days.forEach((d) => {
-        next[d.dayIndex] = true
-      })
-      setCollapsedDays(next)
-    }
-  }
-
-  // Exercise CRUD & Superset Handlers
-  const handleAddExerciseToDay = (dayIndex: number) => {
-    const defaultEx = exercisesList[0] || MOCK_EXERCISES[0]
-    const isCardio = defaultEx.exercise_type === 'cardio'
-    setCollapsedDays((prev) => ({ ...prev, [dayIndex]: false }))
-    setDays((prev) =>
-      prev.map((d) => {
-        if (d.dayIndex !== dayIndex) return d
-        return {
-          ...d,
-          exercises: [
-            ...d.exercises,
-            {
-              tempId: `${dayIndex}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-              exerciseId: defaultEx.id,
-              exerciseName: defaultEx.name,
-              exerciseType: defaultEx.exercise_type || 'strength',
-              muscleGroup: defaultEx.muscle_group,
-              targetSets: 3,
-              targetReps: '8-10',
-              targetWeightKg: 50,
-              targetDurationMinutes: isCardio ? 20 : null,
-              targetDistanceKm: null,
-              targetIntensity: '',
-              coachingNotes: '',
-              supersetGroup: null,
-              restSeconds: null,
-              youtubeUrl: defaultEx.youtube_url ?? null,
-            },
-          ],
-        }
-      })
-    )
-  }
-
-  const updateDayExercises = (
-    dayIndex: number,
-    transform: (adapters: BuilderSupersetAdapter[]) => BuilderSupersetAdapter[]
-  ) => {
-    setDays((prev) =>
-      prev.map((d) => {
-        if (d.dayIndex !== dayIndex) return d
-        const nextAdapters = transform(toSupersetAdapters(d.exercises))
-        return {
-          ...d,
-          exercises: fromSupersetAdapters(nextAdapters),
-        }
-      })
-    )
-  }
-
-  const handleRemoveExercise = (dayIndex: number, tempId: string) => {
-    const day = days.find((d) => d.dayIndex === dayIndex)
-    const ex = day?.exercises.find((e) => e.tempId === tempId)
-    if (
-      ex &&
-      (Boolean(ex.actualLog) || ex.status === 'completed') &&
-      !confirm(
-        `"${ex.exerciseName}" already has a logged workout entry. Removing it will permanently delete that log when you save. Continue?`
-      )
-    ) {
-      return
-    }
-    updateDayExercises(dayIndex, (adapters) =>
-      normalizeDayOrder(adapters.filter((a) => a.id !== tempId))
-    )
-  }
-
-  const handleLinkBlockWithNext = (dayIndex: number, blockIndex: number) => {
-    updateDayExercises(dayIndex, (adapters) => linkBlockWithNext(adapters, blockIndex))
-  }
-
-  const handleUnlinkExercise = (dayIndex: number, tempId: string) => {
-    updateDayExercises(dayIndex, (adapters) => unlinkExercise(adapters, tempId))
-  }
-
-  const handleUngroupSuperset = (dayIndex: number, groupId: string) => {
-    updateDayExercises(dayIndex, (adapters) => ungroupSuperset(adapters, groupId))
-  }
-
-  const handleMoveBlock = (
-    sourceDayIndex: number,
-    sourceBlockIndex: number,
-    targetDayIndex: number,
-    targetBlockPosition: number
-  ) => {
-    setDays((prev) =>
-      moveBlockAcrossDays(
-        prev,
-        sourceDayIndex,
-        sourceBlockIndex,
-        targetDayIndex,
-        targetBlockPosition
-      )
-    )
-  }
-
-  const handleMoveSingleToDay = (
-    sourceDayIndex: number,
-    tempId: string,
-    targetDayIndex: number
-  ) => {
-    setDays((prev) => moveSingleExerciseToDay(prev, sourceDayIndex, tempId, targetDayIndex))
-  }
-
-  const handleMoveSupersetMember = (
-    dayIndex: number,
-    groupId: string,
-    fromMemberIdx: number,
-    toMemberIdx: number
-  ) => {
-    updateDayExercises(dayIndex, (adapters) =>
-      moveMemberInSuperset(adapters, groupId, fromMemberIdx, toMemberIdx)
-    )
-  }
-
-  const handleUpdateRestSeconds = (
-    dayIndex: number,
-    tempId: string,
-    restSeconds: number | null
-  ) => {
-    updateDayExercises(dayIndex, (adapters) =>
-      updateExerciseRestSeconds(adapters, tempId, restSeconds)
-    )
-  }
-
-  const handleUpdateExercise = (
-    dayIndex: number,
-    tempId: string,
-    field: keyof BuilderExercise,
-    value: any
-  ) => {
-    setDays((prev) =>
-      prev.map((d) => {
-        if (d.dayIndex !== dayIndex) return d
-        return {
-          ...d,
-          exercises: d.exercises.map((ex) => {
-            if (ex.tempId !== tempId) return ex
-            return { ...ex, [field]: value }
-          }),
-        }
-      })
-    )
-  }
-
-  const handleSelectExercise = (dayIndex: number, tempId: string, exercise: Exercise) => {
-    const nextType: ExerciseType = exercise.exercise_type || 'strength'
-    setDays((prev) =>
-      prev.map((d) => {
-        if (d.dayIndex !== dayIndex) return d
-        return {
-          ...d,
-          exercises: d.exercises.map((ex) => {
-            if (ex.tempId !== tempId) return ex
-            return {
-              ...ex,
-              exerciseId: exercise.id,
-              exerciseName: exercise.name,
-              exerciseType: nextType,
-              muscleGroup: exercise.muscle_group,
-              youtubeUrl: exercise.youtube_url ?? null,
-              targetDurationMinutes:
-                nextType === 'cardio' ? ex.targetDurationMinutes || 20 : ex.targetDurationMinutes,
-            }
-          }),
-        }
-      })
-    )
-  }
-
-  // HTML5 Drag & Drop Handlers (block-level, supports cross-day & drop-on-collapsed-day)
-  const handleBlockDragStart = (
-    e: React.DragEvent,
-    dayIndex: number,
-    blockIndex: number,
-    label: string
-  ) => {
-    const targetTag = (e.target as HTMLElement | null)?.tagName
-    if (targetTag && ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(targetTag)) {
-      e.preventDefault()
-      return
-    }
-    e.dataTransfer.setData('text/plain', `${dayIndex}:${blockIndex}`)
-    e.dataTransfer.effectAllowed = 'move'
-    setDraggedBlock({ dayIndex, blockIndex, label })
-  }
-
-  const handleDragEnd = () => {
-    setDraggedBlock(null)
-    setDragOverTarget(null)
-  }
-
-  const handleBlockDragOver = (e: React.DragEvent, dayIndex: number, blockIndex: number) => {
-    e.preventDefault()
-    e.stopPropagation()
-    if (!draggedBlock) return
-    const rect = e.currentTarget.getBoundingClientRect()
-    const isBottom = e.clientY > rect.top + rect.height / 2
-    const targetPos = isBottom ? blockIndex + 1 : blockIndex
-    if (
-      dragOverTarget?.dayIndex !== dayIndex ||
-      dragOverTarget?.blockIndex !== targetPos ||
-      dragOverTarget?.isEndZone
-    ) {
-      setDragOverTarget({ dayIndex, blockIndex: targetPos, isEndZone: false })
-    }
-  }
-
-  const handleBlockDrop = (e: React.DragEvent, dayIndex: number, blockIndex: number) => {
-    e.preventDefault()
-    e.stopPropagation()
-    if (!draggedBlock) return
-    const rect = e.currentTarget.getBoundingClientRect()
-    const isBottom = e.clientY > rect.top + rect.height / 2
-    let targetPos = isBottom ? blockIndex + 1 : blockIndex
-    const { dayIndex: srcDay, blockIndex: srcBlock } = draggedBlock
-    if (srcDay === dayIndex && targetPos > srcBlock) {
-      targetPos -= 1
-    }
-    handleDragEnd()
-    handleMoveBlock(srcDay, srcBlock, dayIndex, targetPos)
-  }
-
-  const handleDayContainerDragOver = (e: React.DragEvent, dayIndex: number) => {
-    e.preventDefault()
-    if (!draggedBlock) return
-    if (dragOverTarget?.dayIndex !== dayIndex || !dragOverTarget?.isEndZone) {
-      setDragOverTarget({ dayIndex, isEndZone: true })
-    }
-  }
-
-  const handleDayContainerDrop = (
-    e: React.DragEvent,
-    dayIndex: number,
-    fallbackBlockCount: number
-  ) => {
-    e.preventDefault()
-    e.stopPropagation()
-    if (!draggedBlock) return
-    const { dayIndex: srcDay, blockIndex: srcBlock } = draggedBlock
-    handleDragEnd()
-    handleMoveBlock(srcDay, srcBlock, dayIndex, fallbackBlockCount)
-  }
-
-  // Roll Over to Next Week
-  const handleRolloverPlan = async () => {
-    if (!editingPlan) return
+  // Roll Over Active Plan (Personal or Client)
+  const handleRolloverPersonal = async () => {
     setRollingOver(true)
     setErrorBanner(null)
     try {
-      if (isCoach && assignTarget === 'client' && selectedClient) {
-        const rolled = await api.coach.rolloverPlan(selectedClient.client_id)
-        const updatedClient = { ...selectedClient, active_plan: rolled }
-        setSelectedClient(updatedClient)
-        setCoachClients((prev) =>
-          prev.map((c) => (c.client_id === selectedClient.client_id ? updatedClient : c))
-        )
-        hydrateFromExistingPlan(rolled)
-        showNotice(
-          `Plan rolled over to week of ${rolled.week_start}! Adjust targets below and save.`
-        )
-      } else {
-        const rolled = await api.plans.rollover()
-        setPersonalPlan(rolled)
-        hydrateFromExistingPlan(rolled)
-        showNotice(
-          `Plan rolled over to week of ${rolled.week_start}! Adjust targets below and save.`
-        )
+      const rolled = await api.plans.rollover()
+      setPersonalPlan(rolled)
+      if (editorSession && (editorSession.kind === 'edit_active_saved' || editorSession.kind === 'edit_active_unsaved')) {
+        const hydrated = planToBuilderDays(rolled)
+        setEditorSession({
+          ...editorSession,
+          key: `rolled-${rolled.id}-${Date.now()}`,
+          activePlanId: rolled.id,
+          initialWeekStart: rolled.week_start,
+          initialDays: hydrated,
+        })
       }
+      showNotice(`Plan rolled over to week of ${rolled.week_start}!`)
     } catch (err: any) {
-      setErrorBanner(err.message || 'Failed to roll over plan')
+      setErrorBanner(err?.message || 'Failed to roll over plan.')
     } finally {
       setRollingOver(false)
     }
   }
 
-  // Saved Plan Collection Handlers
-  const handleOpenSavePlanModal = () => {
-    if (days.length === 0 || days.every((d) => d.exercises.length === 0)) {
-      setErrorBanner('Please add at least one day and exercise before saving to your library.')
-      return
-    }
-    setErrorBanner(null)
-    setIsSavePlanModalOpen(true)
-  }
-
-  const handleCreateSavedPlan = async (name: string, description: string | null) => {
-    const formattedExercises = builderDaysToSavedPlanExercises(days)
-    const created = await api.savedPlans.create({
-      name,
-      description,
-      split_type: splitType,
-      exercises: formattedExercises,
-    })
-    setLinkedSavedPlan({
-      id: created.id,
-      name: created.name,
-      description: created.description,
-    })
-    await refreshSavedPlans()
-    showNotice(`Saved "${created.name}" to your library!`)
-  }
-
-  const handleUpdateSavedPlan = async (
-    id: string,
-    name: string,
-    description: string | null
-  ) => {
-    const formattedExercises = builderDaysToSavedPlanExercises(days)
-    const updated = await api.savedPlans.update(id, {
-      name,
-      description,
-      split_type: splitType,
-      exercises: formattedExercises,
-    })
-    setLinkedSavedPlan({
-      id: updated.id,
-      name: updated.name,
-      description: updated.description,
-    })
-    await refreshSavedPlans()
-    showNotice(`Updated saved plan "${updated.name}" in your library!`)
-  }
-
-  const handleDeleteSavedPlan = async (plan: SavedPlanSummary) => {
-    const confirmed = window.confirm(
-      `Delete "${plan.name}" from your saved plans? Existing active weekly plans will not be affected.`
-    )
-    if (!confirmed) return
-
-    setDeletingSavedPlanId(plan.id)
-    try {
-      await api.savedPlans.delete(plan.id)
-      if (linkedSavedPlan?.id === plan.id) {
-        setLinkedSavedPlan(null)
-      }
-      await refreshSavedPlans()
-      showNotice(`Deleted "${plan.name}" from your library.`)
-    } catch (err: any) {
-      setErrorBanner(err.message || 'Failed to delete saved plan.')
-    } finally {
-      setDeletingSavedPlanId(null)
-    }
-  }
-
-  const executeLoadSavedPlan = async (summary: SavedPlanSummary) => {
-    setLoadingSavedPlanId(summary.id)
+  const handleRolloverCoachClient = async () => {
+    if (!editorSession?.client) return
+    setRollingOver(true)
     setErrorBanner(null)
     try {
-      const fullPlan = await api.savedPlans.get(summary.id)
-      const nextSplit = normalizeSplitType(fullPlan.split_type)
-      const hydratedDays = savedPlanToBuilderDays(fullPlan)
-      const finalDays =
-        hydratedDays.length > 0
-          ? hydratedDays
-          : [{ dayIndex: 1, dayLabel: 'Day 1', exercises: [] }]
-      const nextWeek = getMondayOfCurrentWeek()
-
-      const params: Record<string, string> = { mode: 'new' }
-      if (isCoach && assignTarget === 'client' && selectedClient) {
-        params.clientId = selectedClient.client_id
-      }
-      if (urlMode !== 'new') {
-        skipNextUrlSyncRef.current = true
-        setSearchParams(params, { replace: true })
-      }
-
-      setBuilderMode('create')
-      setEditingPlan(null)
-      setWeekStart(nextWeek)
-      setSplitType(nextSplit)
-      setDays(finalDays)
-      setSavedSnapshot(serializeBuilderDraft(nextWeek, nextSplit, finalDays))
-      setLinkedSavedPlan({
-        id: fullPlan.id,
-        name: fullPlan.name,
-        description: fullPlan.description,
+      const rolled = await api.coach.rolloverPlan(editorSession.client.client_id)
+      const hydrated = planToBuilderDays(rolled)
+      setEditorSession({
+        ...editorSession,
+        key: `coach-rolled-${rolled.id}-${Date.now()}`,
+        activePlanId: rolled.id,
+        initialWeekStart: rolled.week_start,
+        initialDays: hydrated,
+        client: { ...editorSession.client, active_plan: rolled },
       })
-      setFocusedDayIndex(null)
-      setCollapsedDays({})
-      setSetupOpen(false)
-      setIsSavedPlansDrawerOpen(false)
-      setPendingLoadPlan(null)
-      showNotice(
-        activeRecipientPlan
-          ? `Loaded "${fullPlan.name}" in Create New mode. Your active plan stays untouched until you Save & Activate.`
-          : `Loaded "${fullPlan.name}" into Plan Builder!`
-      )
+      showNotice(`Plan rolled over to week of ${rolled.week_start}!`)
     } catch (err: any) {
-      setErrorBanner(err.message || 'Failed to load saved plan.')
+      setErrorBanner(err?.message || 'Failed to roll over client plan.')
     } finally {
-      setLoadingSavedPlanId(null)
+      setRollingOver(false)
     }
   }
 
-  const requestLoadSavedPlan = (plan: SavedPlanSummary) => {
-    if (activeRecipientPlan || isDirty) {
-      setIsSavedPlansDrawerOpen(false)
-      setPendingLoadPlan(plan)
-      return
-    }
-    executeLoadSavedPlan(plan)
-  }
-
-  // Save Flows
-  const executeUpdateExistingPlan = async () => {
-    if (!editingPlan) return
-    setSaving(true)
+  // Hub Action: Set Inactive Saved Plan as Active
+  const handleConfirmActivateSavedPlan = async () => {
+    if (!activatingPlan) return
+    setActivating(true)
     setErrorBanner(null)
     try {
-      const formattedExercises = builderDaysToUpdatePayload(days)
-
-      if (isCoach && assignTarget === 'client' && selectedClient) {
-        await api.coach.updatePlan(selectedClient.client_id, editingPlan.id, {
-          week_start: weekStart,
-          split_type: splitType,
-          exercises: formattedExercises,
-        })
-        const nextUrl = selectedClient.email
-          ? `/coach?email=${encodeURIComponent(selectedClient.email)}`
-          : '/coach'
-        navigate(nextUrl)
-      } else {
-        await api.plans.update(editingPlan.id, {
-          week_start: weekStart,
-          split_type: splitType,
-          exercises: formattedExercises,
-        })
-        navigate('/dashboard')
-      }
+      const full = await ensureSavedPlanDetails(activatingPlan.id)
+      if (!full) return
+      const days = savedPlanToBuilderDays(full)
+      await api.plans.create({
+        week_start: activateWeekStart,
+        split_type: normalizeSplitType(full.split_type),
+        saved_plan_id: full.id,
+        exercises: builderDaysToCreatePayload(days),
+      })
+      await fetchHubData()
+      setActivatingPlan(null)
+      showNotice(`"${full.name}" is now your Active Plan for week of ${activateWeekStart}!`)
     } catch (err: any) {
-      setErrorBanner(`Error saving changes: ${err.message}`)
+      setErrorBanner(err?.message || 'Failed to activate saved plan.')
     } finally {
-      setSaving(false)
+      setActivating(false)
     }
   }
 
-  const executeCreatePlan = async () => {
-    setSaving(true)
+  // Hub Action: Delete Plan (with strong Active plan safeguards)
+  const handleConfirmDelete = async (mode: 'saved_only' | 'active_only' | 'both') => {
+    if (!deleteTarget) return
+    setDeleting(true)
     setErrorBanner(null)
     try {
-      const formattedExercises = builderDaysToCreatePayload(days)
-
-      if (isCoach && assignTarget === 'client' && selectedClient) {
-        await api.coach.createOrUpdatePlan(selectedClient.client_id, {
-          week_start: weekStart,
-          split_type: splitType,
-          exercises: formattedExercises,
+      if (deleteTarget.type === 'saved_inactive') {
+        await api.savedPlans.delete(deleteTarget.savedPlan.id)
+        setSavedDetailsCache((prev) => {
+          const next = { ...prev }
+          delete next[deleteTarget.savedPlan.id]
+          return next
         })
-        const nextUrl = selectedClient.email
-          ? `/coach?email=${encodeURIComponent(selectedClient.email)}`
-          : '/coach'
-        navigate(nextUrl)
-      } else {
-        await api.plans.create({
-          week_start: weekStart,
-          split_type: splitType,
-          exercises: formattedExercises,
-        })
-        navigate('/dashboard')
+        showNotice(`Deleted "${deleteTarget.savedPlan.name}".`)
+      } else if (deleteTarget.type === 'active_unsaved') {
+        await api.plans.delete(deleteTarget.activePlan.id)
+        showNotice('Deleted active weekly plan.')
+      } else if (deleteTarget.type === 'active_saved') {
+        if (mode === 'saved_only') {
+          await api.savedPlans.delete(deleteTarget.savedPlan.id)
+          setSavedDetailsCache((prev) => {
+            const next = { ...prev }
+            delete next[deleteTarget.savedPlan.id]
+            return next
+          })
+          showNotice(
+            `Removed "${deleteTarget.savedPlan.name}" from saved plans. Your active week remains intact as Not Saved.`
+          )
+        } else {
+          await api.savedPlans.delete(deleteTarget.savedPlan.id)
+          await api.plans.delete(deleteTarget.activePlan.id)
+          setSavedDetailsCache((prev) => {
+            const next = { ...prev }
+            delete next[deleteTarget.savedPlan.id]
+            return next
+          })
+          showNotice(`Deleted "${deleteTarget.savedPlan.name}" and its active week.`)
+        }
       }
+      await fetchHubData()
+      setDeleteTarget(null)
     } catch (err: any) {
-      setErrorBanner(`Error creating plan: ${err.message}`)
+      setErrorBanner(err?.message || 'Failed to delete plan.')
     } finally {
-      setSaving(false)
+      setDeleting(false)
     }
   }
 
-  const handlePrimarySubmit = async () => {
-    if (days.length === 0 || days.every((d) => d.exercises.length === 0)) {
-      setErrorBanner('Please add at least one day and exercise before saving your plan.')
-      return
-    }
-
-    if (isCoach && assignTarget === 'client' && !selectedClient) {
-      setSetupOpen(true)
-      setErrorBanner('Please select or look up a client in Plan Setup before saving.')
-      return
-    }
-
-    if (builderMode === 'edit' && editingPlan) {
-      await executeUpdateExistingPlan()
-      return
-    }
-
-    if (activeRecipientPlan && activeRecipientPlan.status === 'active') {
-      setShowConfirmModal(true)
-      return
-    }
-
-    await executeCreatePlan()
+  // Hub Action: Quick Save a "Not Saved" Active Plan into Collection
+  const handleOpenQuickSave = () => {
+    if (!personalPlan) return
+    setQuickSaveName(formatSplitTitle(personalPlan.split_type))
+    setQuickSaveDesc('')
+    setShowQuickSaveModal(true)
   }
 
-  const cancelDestination =
-    isCoach && assignTarget === 'client'
-      ? selectedClient?.email
-        ? `/coach?email=${encodeURIComponent(selectedClient.email)}`
-        : '/coach'
-      : '/dashboard'
-
-  const recipientDisplayName =
-    isCoach && assignTarget === 'client'
-      ? selectedClient?.display_name || selectedClient?.email || 'Select Client'
-      : 'Personal Plan'
-
-  const primaryButtonLabel = () => {
-    if (saving) {
-      if (builderMode === 'edit') return 'Saving...'
-      return isCoach && assignTarget === 'client' ? 'Assigning...' : 'Creating...'
+  const handleSubmitQuickSave = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!personalPlan || !quickSaveName.trim()) return
+    setQuickSaving(true)
+    setErrorBanner(null)
+    try {
+      const days = planToBuilderDays(personalPlan)
+      const created = await api.savedPlans.create({
+        name: quickSaveName.trim(),
+        description: quickSaveDesc.trim() || null,
+        split_type: normalizeSplitType(personalPlan.split_type),
+        exercises: builderDaysToSavedPlanExercises(days),
+      })
+      // Link active plan to newly created saved plan without wiping workout logs
+      await api.plans.update(personalPlan.id, {
+        week_start: personalPlan.week_start,
+        split_type: personalPlan.split_type,
+        saved_plan_id: created.id,
+        exercises: builderDaysToUpdatePayload(days),
+      })
+      setSavedDetailsCache((prev) => ({ ...prev, [created.id]: created }))
+      await fetchHubData()
+      setShowQuickSaveModal(false)
+      showNotice(`Saved "${created.name}" to your collection!`)
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Failed to save plan to your collection.')
+    } finally {
+      setQuickSaving(false)
     }
-    if (builderMode === 'edit') return 'Save Changes'
-    return isCoach && assignTarget === 'client' ? 'Assign Plan' : 'Save & Activate'
   }
 
-  const visibleDays =
-    focusedDayIndex === null ? days : days.filter((d) => d.dayIndex === focusedDayIndex)
+  // Coach Hub Action: Assign Saved Plan to a Client
+  const handleStartAssignToClient = async (client: ClientLookupResponse) => {
+    if (!assigningPlan) return
+    const full = await ensureSavedPlanDetails(assigningPlan.id)
+    if (!full) return
+    const hydrated = savedPlanToBuilderDays(full)
+    setAssigningPlan(null)
+    setAssignClientId('')
+    setAssignLookupEmail('')
+    setAssignError(null)
+    setEditorSession({
+      key: `coach-assign-${client.client_id}-${full.id}-${Date.now()}`,
+      kind: 'coach_create_client',
+      initialName: full.name,
+      initialDescription: full.description,
+      initialSplitType: normalizeSplitType(full.split_type),
+      initialWeekStart: getMondayOfCurrentWeek(),
+      initialSetActive: true,
+      initialDays:
+        hydrated.length > 0 ? hydrated : [{ dayIndex: 1, dayLabel: 'Day 1', exercises: [] }],
+      client,
+    })
+  }
 
-  const totalExercisesCount = days.reduce((sum, d) => sum + d.exercises.length, 0)
+  const handleAssignLookupByEmail = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const email = assignLookupEmail.trim()
+    if (!email) return
+    setAssignSearching(true)
+    setAssignError(null)
+    try {
+      const found = await api.coach.lookupClient(email)
+      await handleStartAssignToClient(found)
+    } catch (err: any) {
+      setAssignError(err?.message || 'Client not found.')
+    } finally {
+      setAssignSearching(false)
+    }
+  }
 
-  if (loadingContext) {
+  const handleShareClick = (planTitle: string) => {
+    showNotice(`Sharing "${planTitle}" is coming soon!`)
+  }
+
+  if (loading) {
     return (
-      <div className="max-w-5xl mx-auto py-24 flex items-center justify-center text-slate-500 dark:text-slate-400">
+      <div className="max-w-4xl mx-auto py-24 flex items-center justify-center text-slate-500 dark:text-slate-400">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-emerald-600 mr-3" />
         Loading Plan Builder...
       </div>
     )
   }
 
+  // Focused Full-Page Editor View
+  if (editorSession) {
+    const isClientEditor =
+      editorSession.kind === 'coach_edit_client' || editorSession.kind === 'coach_create_client'
+
+    return (
+      <PlanEditorView
+        key={editorSession.key}
+        kind={editorSession.kind}
+        exercisesList={exercisesList}
+        initialName={editorSession.initialName}
+        initialDescription={editorSession.initialDescription}
+        initialSplitType={editorSession.initialSplitType}
+        initialWeekStart={editorSession.initialWeekStart}
+        initialSetActive={editorSession.initialSetActive}
+        initialDays={editorSession.initialDays}
+        existingActivePlan={isClientEditor ? editorSession.client?.active_plan ?? null : personalPlan}
+        client={editorSession.client}
+        savedPlans={savedPlans}
+        canCreateMoreSavedPlans={canCreateMoreSaved}
+        savedCount={savedCount}
+        savedLimit={savedLimit}
+        backLabel={isClientEditor ? 'Back to Clients' : 'Back to My Plans'}
+        saving={saving}
+        rollingOver={rollingOver}
+        errorBanner={errorBanner}
+        onBack={handleCloseEditor}
+        onSubmit={handleEditorSubmit}
+        onRollover={isClientEditor ? handleRolloverCoachClient : handleRolloverPersonal}
+        onLoadSavedTemplateForClient={async (planId) => {
+          const full = await ensureSavedPlanDetails(planId)
+          if (!full) return null
+          return {
+            splitType: normalizeSplitType(full.split_type),
+            days: savedPlanToBuilderDays(full),
+            name: full.name,
+          }
+        }}
+      />
+    )
+  }
+
+  // Default Hub View: Collapsible Plans List
+  const totalVisiblePlans = (personalPlan ? 1 : 0) + inactiveSavedPlans.length
+  const quotaBarColor =
+    savedCount >= savedLimit
+      ? 'bg-rose-500'
+      : quotaPercent >= 80
+      ? 'bg-amber-500'
+      : 'bg-emerald-500'
+
+  const activeAssignedBy =
+    personalPlan &&
+    !activeLinkedSavedPlan &&
+    personalPlan.created_by &&
+    personalPlan.created_by !== user?.email
+      ? personalPlan.created_by
+      : null
+
   return (
-    <div className="max-w-5xl mx-auto space-y-5 pb-24">
-      {/* Sticky Slim Workspace Toolbar */}
-      <div className="sticky top-[68px] z-30 rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200/90 dark:border-slate-800 shadow-sm px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        {/* Left: Back link, Recipient context pill, Mode & Week, Unsaved dot */}
-        <div className="flex items-center gap-2.5 flex-wrap min-w-0">
-          {isCoach && assignTarget === 'client' && (
-            <Link
-              to={cancelDestination}
-              title="Back to Clients"
-              className="p-1.5 rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex-shrink-0"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </Link>
-          )}
-
-          {/* Recipient Pill (clickable to expand Setup Drawer) */}
-          <button
-            type="button"
-            onClick={() => setSetupOpen((prev) => !prev)}
-            className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-slate-100/90 dark:bg-slate-800 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 border border-slate-200/80 dark:border-slate-700 transition-all max-w-[220px]"
-            title="Click to configure recipient, mode, week, or template"
-          >
-            <span className="w-5 h-5 rounded-lg bg-emerald-600 text-white text-[11px] font-black flex items-center justify-center flex-shrink-0">
-              {isCoach && assignTarget === 'client' ? (
-                (selectedClient?.display_name || selectedClient?.email || '?')[0].toUpperCase()
-              ) : (
-                <User className="w-3 h-3" />
-              )}
-            </span>
-            <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
-              {recipientDisplayName}
-            </span>
-          </button>
-
-          {/* Mode + Week Summary Pill */}
-          <span
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-bold border ${
-              builderMode === 'edit'
-                ? 'bg-emerald-50/80 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-800/80'
-                : 'bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-            }`}
-          >
-            {builderMode === 'edit' ? (
-              <>
-                <Edit3 className="w-3 h-3" />
-                <span>Week of {weekStart}</span>
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                <span>New Plan · {weekStart}</span>
-              </>
-            )}
-          </span>
-
-          {/* Linked Saved Plan Pill */}
-          {linkedSavedPlan && (
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/80 max-w-[190px]">
-              <Bookmark className="w-3 h-3 flex-shrink-0" />
-              <span className="truncate" title={`From saved plan: ${linkedSavedPlan.name}`}>
-                {linkedSavedPlan.name}
-              </span>
-              <button
-                type="button"
-                onClick={() => setLinkedSavedPlan(null)}
-                title="Unlink from saved plan"
-                className="p-0.5 rounded hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors flex-shrink-0"
-              >
-                <X className="w-2.5 h-2.5" />
-              </button>
-            </span>
-          )}
-
-          {/* Unsaved Changes Indicator */}
-          {isDirty && (
-            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/80">
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-              Unsaved
-            </span>
-          )}
+    <div className="max-w-4xl mx-auto space-y-6 pb-20">
+      {/* Header */}
+      <div className="border-b border-slate-200 dark:border-slate-800 pb-5 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <div className="space-y-1.5">
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight flex items-center gap-2.5">
+            <Layers className="w-7 h-7 text-emerald-600 dark:text-emerald-400" />
+            Plan Builder
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+            Manage your active weekly training plan and reusable saved plans. Click any plan to
+            preview its schedule.
+          </p>
         </div>
 
-        {/* Right: Saved Plans, Save to Library, Plan Setup toggle, Roll Over, Save CTA */}
-        <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap self-end sm:self-auto">
-          <button
-            type="button"
-            onClick={() => setIsSavedPlansDrawerOpen(true)}
-            title={`Open your saved plans (${savedPlansCount}/${savedPlansLimit})`}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/80 transition-all"
-          >
-            <FolderOpen className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-            <span className="hidden lg:inline">Saved Plans</span>
-            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-extrabold bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300">
-              {savedPlansCount}/{savedPlansLimit}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleOpenSavePlanModal}
-            title="Save current plan to your reusable library"
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-300 border-emerald-200/90 dark:border-emerald-800/80 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-all"
-          >
-            <BookmarkPlus className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Save to Library</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSetupOpen((prev) => !prev)}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-all ${
-              setupOpen
-                ? 'bg-slate-900 dark:bg-slate-700 text-white border-slate-900 dark:border-slate-600'
-                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/80'
-            }`}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>Plan Setup</span>
-            <ChevronDown
-              className={`w-3.5 h-3.5 transition-transform duration-150 ${
-                setupOpen ? 'rotate-180' : ''
-              }`}
-            />
-          </button>
-
-          {builderMode === 'edit' && editingPlan && (
-            <button
-              type="button"
-              onClick={handleRolloverPlan}
-              disabled={rollingOver}
-              title="Copy this plan to next week with fresh logs"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 font-bold text-xs transition-all"
-            >
-              <Copy className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              <span className="hidden md:inline">
-                {rollingOver ? 'Rolling...' : 'Roll Over'}
+        <div className="flex items-center gap-3 flex-wrap sm:flex-nowrap">
+          {/* Quota Meter Pill */}
+          <div className="px-3.5 py-2 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs min-w-[148px] space-y-1">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-semibold text-slate-500 dark:text-slate-400">Saved Plans</span>
+              <span
+                className={`font-mono font-extrabold ${
+                  savedCount >= savedLimit
+                    ? 'text-rose-600 dark:text-rose-400'
+                    : 'text-slate-800 dark:text-slate-100'
+                }`}
+              >
+                {savedCount} / {savedLimit}
               </span>
-            </button>
-          )}
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all ${quotaBarColor}`}
+                style={{ width: `${quotaPercent}%` }}
+              />
+            </div>
+          </div>
 
           <button
             type="button"
-            onClick={handlePrimarySubmit}
-            disabled={saving}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs shadow-md shadow-emerald-600/20 transition-all"
+            onClick={handleOpenCreatePersonal}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs sm:text-sm shadow-md shadow-emerald-600/20 transition-all flex-shrink-0"
           >
-            <Check className="w-3.5 h-3.5 stroke-[3]" />
-            {primaryButtonLabel()}
+            <Plus className="w-4 h-4 stroke-[3]" />
+            Create Plan
           </button>
         </div>
       </div>
@@ -1212,973 +894,500 @@ export function PlanBuilder() {
         </div>
       )}
 
-      {/* Collapsible Plan Setup Drawer (Recipient, Mode, Week Start, Split Templates) */}
-      {setupOpen && (
-        <div className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-5 animate-in fade-in slide-in-from-top-1 duration-150">
-          {/* Row 1: Mode Switcher + Coach Recipient Switcher */}
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
-            <div className="flex items-center gap-3 flex-wrap">
-              {/* Builder Mode Segmented Control */}
-              <div className="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700">
-                <button
-                  type="button"
-                  disabled={!activeRecipientPlan}
-                  onClick={() => handleSwitchBuilderMode('edit')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                    builderMode === 'edit'
-                      ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed'
-                  }`}
-                >
-                  <Edit3 className="w-3.5 h-3.5" />
-                  Edit Existing
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSwitchBuilderMode('create')}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                    builderMode === 'create'
-                      ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  Create New
-                </button>
-              </div>
+      {/* Unified Collapsible Plans List */}
+      {totalVisiblePlans === 0 ? (
+        <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-10 sm:p-14 text-center space-y-4 shadow-xs">
+          <div className="w-14 h-14 rounded-2xl mx-auto bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
+            <Dumbbell className="w-7 h-7" />
+          </div>
+          <div className="space-y-1.5 max-w-md mx-auto">
+            <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
+              No workout plans yet
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
+              Create your first training routine from scratch or a split template. You can keep up
+              to <strong>{savedLimit}</strong> saved plans in your collection and set 1 plan as
+              Active for the week.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleOpenCreatePersonal}
+            className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition-all"
+          >
+            <Plus className="w-4 h-4 stroke-[3]" />
+            Create Your First Plan
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {/* 1. Pinned Active Weekly Plan (1 max per user) */}
+          {personalPlan && (
+            <PlanListCard
+              title={activeLinkedSavedPlan?.name || formatSplitTitle(personalPlan.split_type)}
+              description={activeLinkedSavedPlan?.description ?? null}
+              splitType={personalPlan.split_type}
+              isActive={true}
+              isNotSaved={!activeLinkedSavedPlan}
+              effectiveDate={personalPlan.week_start}
+              planStatus={personalPlan.status}
+              assignedBy={activeAssignedBy}
+              dayCount={activeDays.length}
+              exerciseCount={personalPlan.exercises.length}
+              loggedCount={activeProgress.logged}
+              isExpanded={Boolean(expandedKeys[`active-${personalPlan.id}`])}
+              days={activeDays}
+              isCoach={isCoach}
+              canSaveMore={canCreateMoreSaved}
+              rollingOver={rollingOver}
+              onToggleExpand={() => handleToggleExpand(`active-${personalPlan.id}`)}
+              onShare={() =>
+                handleShareClick(
+                  activeLinkedSavedPlan?.name || formatSplitTitle(personalPlan.split_type)
+                )
+              }
+              onEdit={handleOpenEditActive}
+              onDelete={() =>
+                setDeleteTarget(
+                  activeLinkedSavedPlan
+                    ? {
+                        type: 'active_saved',
+                        savedPlan: activeLinkedSavedPlan,
+                        activePlan: personalPlan,
+                      }
+                    : { type: 'active_unsaved', activePlan: personalPlan }
+                )
+              }
+              onQuickSave={!activeLinkedSavedPlan ? handleOpenQuickSave : undefined}
+              onRollover={handleRolloverPersonal}
+              onAssignToClient={
+                isCoach && activeLinkedSavedPlan
+                  ? () => {
+                      setAssignError(null)
+                      setAssignClientId('')
+                      setAssignLookupEmail('')
+                      setAssigningPlan(activeLinkedSavedPlan)
+                    }
+                  : undefined
+              }
+            />
+          )}
 
-              {builderMode === 'edit' && editingPlan && (
-                <span
-                  className={`px-2.5 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider border ${
-                    editingPlan.status === 'completed'
-                      ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                      : 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
-                  }`}
-                >
-                  {editingPlan.status === 'completed' ? '✓ Completed' : 'Active'}
-                </span>
-              )}
-            </div>
+          {/* 2. Inactive Saved Plans */}
+          {inactiveSavedPlans.map((sp) => {
+            const detail = savedDetailsCache[sp.id]
+            const key = `saved-${sp.id}`
+            return (
+              <PlanListCard
+                key={sp.id}
+                title={sp.name}
+                description={sp.description}
+                splitType={sp.split_type}
+                isActive={false}
+                isNotSaved={false}
+                dayCount={sp.day_count}
+                exerciseCount={sp.exercise_count}
+                updatedAt={sp.updated_at}
+                isExpanded={Boolean(expandedKeys[key])}
+                loadingDetails={Boolean(loadingDetailIds[sp.id])}
+                days={detail ? savedPlanToBuilderDays(detail) : null}
+                isCoach={isCoach}
+                onToggleExpand={() => handleToggleExpand(key, sp.id)}
+                onShare={() => handleShareClick(sp.name)}
+                onEdit={() => handleOpenEditSaved(sp)}
+                onDelete={() => setDeleteTarget({ type: 'saved_inactive', savedPlan: sp })}
+                onSetActive={() => {
+                  setActivateWeekStart(getMondayOfCurrentWeek())
+                  setActivatingPlan(sp)
+                }}
+                onAssignToClient={
+                  isCoach
+                    ? () => {
+                        setAssignError(null)
+                        setAssignClientId('')
+                        setAssignLookupEmail('')
+                        setAssigningPlan(sp)
+                      }
+                    : undefined
+                }
+              />
+            )
+          })}
+        </div>
+      )}
 
-            {isCoach && (
-              <div className="flex items-center gap-2.5">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 flex items-center gap-1">
-                  <Users className="w-3.5 h-3.5" /> Recipient:
-                </span>
-                <div className="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700">
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchTarget('myself')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                      assignTarget === 'myself'
-                        ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    Myself
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchTarget('client')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                      assignTarget === 'client'
-                        ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    Client
-                  </button>
+      {/* Modal 1: Set Saved Plan as Active (with Effective Date & Active Plan Caution) */}
+      {activatingPlan && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => !activating && setActivatingPlan(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-5"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="p-2.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
+                  <Zap className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                    Set Plan as Active
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Activate &ldquo;{activatingPlan.name}&rdquo; for your training week.
+                  </p>
                 </div>
               </div>
-            )}
-          </div>
+              <button
+                type="button"
+                disabled={activating}
+                onClick={() => setActivatingPlan(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-xl"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
-          {/* Row 2: Coach Client Picker (only when coach targeting client) */}
-          {isCoach && assignTarget === 'client' && (
-            <div className="space-y-3 pb-4 border-b border-slate-100 dark:border-slate-800">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
-                    Assigned Clients {coachClients.length > 0 && `(${coachClients.length})`}
-                  </label>
-                  <select
-                    value={selectedClient?.client_id || ''}
-                    onChange={(e) => handleSelectClientFromDropdown(e.target.value)}
-                    className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-xs font-semibold focus:border-emerald-500 focus:bg-white dark:focus:bg-slate-700 outline-none"
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5 flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                Effective Date (Week Starting)
+              </label>
+              <input
+                type="date"
+                value={activateWeekStart}
+                onChange={(e) => setActivateWeekStart(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
+              />
+            </div>
+
+            {personalPlan && (
+              <div className="p-3.5 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 text-xs text-slate-700 dark:text-slate-300 space-y-1.5">
+                <p className="font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                  Caution: Active Plan Replacement
+                </p>
+                <p>
+                  You currently have an active plan (Effective: {personalPlan.week_start}).
+                  Activating this plan will replace your active routine for{' '}
+                  <strong>{activateWeekStart}</strong>.
+                  {!activeLinkedSavedPlan &&
+                    ' Your current active plan is Not Saved — save a copy first if you want to keep it.'}
+                </p>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                disabled={activating}
+                onClick={() => setActivatingPlan(null)}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={activating}
+                onClick={handleConfirmActivateSavedPlan}
+                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-md shadow-emerald-600/20"
+              >
+                <Check className="w-4 h-4" />
+                {activating ? 'Activating...' : 'Activate Plan'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal 2: Delete Confirmation (with strong Active Plan protection) */}
+      {deleteTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => !deleting && setDeleteTarget(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-5"
+          >
+            <div className="flex items-start gap-3.5">
+              <div className="p-2.5 rounded-2xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 flex-shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                  {deleteTarget.type === 'saved_inactive'
+                    ? `Delete "${deleteTarget.savedPlan.name}"?`
+                    : deleteTarget.type === 'active_saved'
+                    ? `Delete Active Plan "${deleteTarget.savedPlan.name}"?`
+                    : 'Delete Active Weekly Plan?'}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {deleteTarget.type === 'saved_inactive'
+                    ? 'This removes the plan from your saved collection. Your active weekly plan will not be affected.'
+                    : deleteTarget.type === 'active_saved'
+                    ? `This plan is currently Active for week of ${deleteTarget.activePlan.week_start}. Choose whether to remove only the saved copy or delete both.`
+                    : `This removes your active plan for week of ${deleteTarget.activePlan.week_start} along with its logged workouts for that week.`}
+                </p>
+              </div>
+            </div>
+
+            {deleteTarget.type !== 'saved_inactive' && (
+              <div className="p-3.5 rounded-2xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/70 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                <span>
+                  Deleting an active weekly plan permanently removes any workout logs recorded for
+                  that week.
+                </span>
+              </div>
+            )}
+
+            <div className="flex flex-col gap-2 pt-1">
+              {deleteTarget.type === 'active_saved' ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    onClick={() => handleConfirmDelete('saved_only')}
+                    className="w-full px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-white text-xs font-bold transition-colors"
                   >
-                    <option value="">-- Select from your client roster --</option>
+                    {deleting
+                      ? 'Removing...'
+                      : 'Remove from Saved Only (Keep Active Week & Logs)'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deleting}
+                    onClick={() => handleConfirmDelete('both')}
+                    className="w-full px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold shadow-xs transition-colors"
+                  >
+                    {deleting ? 'Deleting...' : 'Delete Saved Plan & Active Week'}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() =>
+                    handleConfirmDelete(
+                      deleteTarget.type === 'saved_inactive' ? 'saved_only' : 'active_only'
+                    )
+                  }
+                  className="w-full px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold shadow-xs transition-colors"
+                >
+                  {deleting ? 'Deleting...' : 'Yes, Delete Plan'}
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => setDeleteTarget(null)}
+                className="w-full px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal 3: Quick Save "Not Saved" Active Plan into Collection */}
+      {showQuickSaveModal && personalPlan && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => !quickSaving && setShowQuickSaveModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="p-2.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
+                  <BookmarkPlus className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                    Save to My Plans
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Saves a reusable copy ({savedCount}/{savedLimit} used) and keeps your workout
+                    logs intact.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={quickSaving}
+                onClick={() => setShowQuickSaveModal(false)}
+                className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-xl"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitQuickSave} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
+                  Plan Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={120}
+                  value={quickSaveName}
+                  onChange={(e) => setQuickSaveName(e.target.value)}
+                  placeholder="e.g. Coach PPL — My Version"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
+                  Notes (Optional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={500}
+                  value={quickSaveDesc}
+                  onChange={(e) => setQuickSaveDesc(e.target.value)}
+                  placeholder="Optional description..."
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  disabled={quickSaving}
+                  onClick={() => setShowQuickSaveModal(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={quickSaving || !canCreateMoreSaved}
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-md shadow-emerald-600/20"
+                >
+                  <Check className="w-4 h-4" />
+                  {quickSaving ? 'Saving...' : 'Save Plan'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal 4: Coach Assign Saved Plan to Client */}
+      {isCoach && assigningPlan && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setAssigningPlan(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="p-2.5 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800">
+                  <Users className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                    Assign to Client
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Pre-load &ldquo;{assigningPlan.name}&rdquo; for a client to customize &amp;
+                    assign.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAssigningPlan(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-xl"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {coachClients.length > 0 && (
+              <div className="space-y-2">
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                  Select from Client Roster
+                </label>
+                <div className="flex gap-2">
+                  <select
+                    value={assignClientId}
+                    onChange={(e) => setAssignClientId(e.target.value)}
+                    className="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
+                  >
+                    <option value="">-- Choose client --</option>
                     {coachClients.map((c) => (
                       <option key={c.client_id} value={c.client_id}>
                         {c.display_name ? `${c.display_name} (${c.email})` : c.email}
                       </option>
                     ))}
                   </select>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
-                    Or Lookup by Email
-                  </label>
-                  <form onSubmit={handleLookupClient} className="flex gap-2">
-                    <input
-                      type="email"
-                      value={clientSearchEmail}
-                      onChange={(e) => setClientSearchEmail(e.target.value)}
-                      placeholder="client@example.com"
-                      className="flex-1 px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-xs font-medium focus:border-emerald-500 focus:bg-white dark:focus:bg-slate-700 outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={searchingClient || !clientSearchEmail.trim()}
-                      className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs transition-all flex items-center gap-1"
-                    >
-                      <Search className="w-3.5 h-3.5" />
-                      {searchingClient ? '...' : 'Find'}
-                    </button>
-                  </form>
-                </div>
-              </div>
-
-              {searchError && (
-                <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs text-rose-700 dark:text-rose-300 font-medium">
-                  {searchError}
-                </div>
-              )}
-
-              {selectedClient && (
-                <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-800/60 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-bold text-slate-900 dark:text-white">
-                      {selectedClient.display_name || 'Client'}
-                    </span>
-                    <span className="text-slate-500 dark:text-slate-400">
-                      {selectedClient.email}
-                    </span>
-                    <span className="text-slate-300 dark:text-slate-700">•</span>
-                    <span className="capitalize text-slate-600 dark:text-slate-300">
-                      {selectedClient.goal || 'General'} ·{' '}
-                      {selectedClient.fitness_level || 'Intermediate'} ·{' '}
-                      {selectedClient.training_days_per_week || 4}d/wk
-                    </span>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Row 3: Week Starting Date & Split Style / Templates */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
-            <div className="md:col-span-4">
-              <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
-                <Calendar className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                Week Starting (Monday)
-              </label>
-              <input
-                type="date"
-                value={weekStart}
-                onChange={(e) => setWeekStart(e.target.value)}
-                className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white text-xs font-semibold focus:border-emerald-500 focus:bg-white dark:focus:bg-slate-700 outline-none"
-              />
-              {builderMode === 'edit' && editingPlan?.created_by && (
-                <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-1.5 font-mono truncate">
-                  Created by {editingPlan.created_by}
-                </p>
-              )}
-            </div>
-
-            <div className="md:col-span-8">
-              <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
-                <Wand2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                {builderMode === 'edit' ? 'Split Style Label' : 'Load Split Template'}
-              </label>
-              <div className="flex flex-wrap gap-1.5">
-                {SPLIT_OPTIONS.map((opt) => (
                   <button
-                    key={opt.value}
                     type="button"
-                    onClick={() => handleApplyTemplate(opt.value)}
-                    className={`py-1.5 px-3 rounded-xl text-xs font-bold border transition-all ${
-                      splitType === opt.value
-                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700'
-                    }`}
+                    disabled={!assignClientId}
+                    onClick={async () => {
+                      const chosen = coachClients.find((c) => c.client_id === assignClientId)
+                      if (chosen) await handleStartAssignToClient(chosen)
+                    }}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold"
                   >
-                    {opt.label}
+                    Continue
                   </button>
-                ))}
+                </div>
               </div>
-              {builderMode === 'edit' && (
-                <p className="text-[11px] text-slate-400 dark:text-slate-500 mt-1.5">
-                  Updating the split label keeps all your existing days and workout logs intact.
-                </p>
-              )}
-            </div>
-          </div>
+            )}
 
-          {/* Row 4: Quick-Load from My Saved Plans */}
-          {savedPlans.length > 0 && (
-            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
-                  <FolderOpen className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                  Load from My Saved Plans ({savedPlansCount}/{savedPlansLimit})
-                </span>
+            <form onSubmit={handleAssignLookupByEmail} className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Or Lookup Client by Email
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="email"
+                  value={assignLookupEmail}
+                  onChange={(e) => setAssignLookupEmail(e.target.value)}
+                  placeholder="client@example.com"
+                  className="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
+                />
                 <button
-                  type="button"
-                  onClick={() => setIsSavedPlansDrawerOpen(true)}
-                  className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
+                  type="submit"
+                  disabled={assignSearching || !assignLookupEmail.trim()}
+                  className="inline-flex items-center gap-1 px-4 py-2 rounded-xl bg-slate-900 dark:bg-slate-700 hover:bg-emerald-600 disabled:opacity-50 text-white text-xs font-bold"
                 >
-                  Manage all →
+                  <Search className="w-3.5 h-3.5" />
+                  {assignSearching ? '...' : 'Find'}
                 </button>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-                {savedPlans.slice(0, 4).map((sp) => (
-                  <button
-                    key={sp.id}
-                    type="button"
-                    disabled={Boolean(loadingSavedPlanId)}
-                    onClick={() => requestLoadSavedPlan(sp)}
-                    className={`text-left p-2.5 rounded-xl border transition-all group ${
-                      linkedSavedPlan?.id === sp.id
-                        ? 'bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700'
-                        : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-white dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate group-hover:text-emerald-700 dark:group-hover:text-emerald-400">
-                        {sp.name}
-                      </span>
-                      <Download className="w-3 h-3 text-slate-400 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 flex-shrink-0" />
-                    </div>
-                    <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
-                      {sp.day_count}d · {sp.exercise_count} ex · {sp.split_type.replace(/_/g, ' ')}
-                    </p>
-                  </button>
-                ))}
+            </form>
+
+            {assignError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                {assignError}
               </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Day Filter & Focus Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-          <button
-            type="button"
-            onClick={() => setFocusedDayIndex(null)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap border transition-all ${
-              focusedDayIndex === null
-                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white shadow-xs'
-                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
-            }`}
-          >
-            All Days ({days.length})
-          </button>
-
-          {days.map((d) => {
-            const stats = computeDayStats(d)
-            const isFocused = focusedDayIndex === d.dayIndex
-            return (
-              <button
-                key={d.dayIndex}
-                type="button"
-                onClick={() => {
-                  setFocusedDayIndex(isFocused ? null : d.dayIndex)
-                  setCollapsedDays((prev) => ({ ...prev, [d.dayIndex]: false }))
-                }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap border transition-all ${
-                  isFocused
-                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-700'
-                }`}
-              >
-                <span
-                  className={`font-mono text-[10px] font-extrabold ${
-                    isFocused ? 'text-emerald-100' : 'text-emerald-600 dark:text-emerald-400'
-                  }`}
-                >
-                  #{d.dayIndex}
-                </span>
-                <span className="max-w-[120px] truncate">{d.dayLabel}</span>
-                <span
-                  className={`text-[10px] font-mono ${
-                    isFocused ? 'text-emerald-100' : 'text-slate-400 dark:text-slate-500'
-                  }`}
-                >
-                  · {stats.exerciseCount}
-                </span>
-              </button>
-            )
-          })}
-        </div>
-
-        <div className="flex items-center gap-2 flex-shrink-0 self-end sm:self-auto">
-          {focusedDayIndex === null && days.length > 1 && (
-            <button
-              type="button"
-              onClick={handleToggleCollapseAll}
-              className="px-2.5 py-1.5 rounded-xl text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-            >
-              {allCollapsed ? 'Expand All' : 'Collapse All'}
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={handleAddDay}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-900 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400 border border-slate-200 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-800 shadow-2xs transition-all"
-          >
-            <Plus className="w-3.5 h-3.5" /> Add Day
-          </button>
-        </div>
-      </div>
-
-      {/* Days & Exercises Canvas */}
-      <div className="space-y-4">
-        {days.length === 0 ? (
-          <div className="p-12 text-center bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 space-y-3 shadow-xs">
-            <Layers className="w-10 h-10 mx-auto text-emerald-600 dark:text-emerald-400 opacity-80" />
-            <h3 className="font-bold text-base text-slate-900 dark:text-white">
-              Custom Blank Routine
-            </h3>
-            <p className="text-xs max-w-md mx-auto text-slate-500 dark:text-slate-400">
-              No training days added yet. Click &ldquo;Add First Day&rdquo; below to start defining workout days and movements.
-            </p>
-            <button
-              type="button"
-              onClick={handleAddDay}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs transition-all"
-            >
-              <Plus className="w-4 h-4" /> Add First Day
-            </button>
-          </div>
-        ) : (
-          visibleDays.map((day) => {
-            const stats = computeDayStats(day)
-            const isCollapsed = focusedDayIndex === null && Boolean(collapsedDays[day.dayIndex])
-            const dayBlocks = buildDayBlocks(toSupersetAdapters(day.exercises))
-            const isDropHighlighted =
-              dragOverTarget?.dayIndex === day.dayIndex && dragOverTarget?.isEndZone
-
-            return (
-              <div
-                key={day.dayIndex}
-                onDragOver={(e) => handleDayContainerDragOver(e, day.dayIndex)}
-                onDrop={(e) => {
-                  if (isCollapsed) {
-                    handleDayContainerDrop(e, day.dayIndex, dayBlocks.length)
-                  }
-                }}
-                className={`rounded-2xl bg-white dark:bg-slate-900 border shadow-xs transition-all ${
-                  isDropHighlighted
-                    ? 'border-emerald-500 ring-2 ring-emerald-500/30'
-                    : 'border-slate-200/90 dark:border-slate-800'
-                }`}
-              >
-                {/* Day Card Header */}
-                <div
-                  className={`px-4 py-3.5 bg-slate-50/70 dark:bg-slate-800/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                    isCollapsed
-                      ? 'rounded-2xl'
-                      : 'rounded-t-2xl border-b border-slate-200/80 dark:border-slate-800'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 flex-1 min-w-0">
-                    {focusedDayIndex === null && (
-                      <button
-                        type="button"
-                        onClick={() => toggleDayCollapse(day.dayIndex)}
-                        title={isCollapsed ? 'Expand day' : 'Collapse day'}
-                        className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-700/60 transition-colors flex-shrink-0"
-                      >
-                        {isCollapsed ? (
-                          <ChevronRight className="w-4 h-4" />
-                        ) : (
-                          <ChevronDown className="w-4 h-4" />
-                        )}
-                      </button>
-                    )}
-
-                    <span className="px-2 py-0.5 rounded-lg bg-emerald-100/80 dark:bg-emerald-950/80 border border-emerald-200/80 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 font-mono font-extrabold text-xs flex-shrink-0">
-                      D{day.dayIndex}
-                    </span>
-
-                    <input
-                      type="text"
-                      value={day.dayLabel}
-                      onChange={(e) => handleDayLabelChange(day.dayIndex, e.target.value)}
-                      placeholder={`Day ${day.dayIndex}`}
-                      className="bg-transparent text-base font-extrabold text-slate-900 dark:text-white border-b border-transparent hover:border-slate-300 dark:hover:border-slate-600 focus:border-emerald-500 outline-none px-1 py-0.5 flex-1 min-w-[120px] max-w-md transition-all"
-                    />
-                  </div>
-
-                  {/* Day Summary Pills & Actions */}
-                  <div className="flex items-center gap-2 flex-wrap self-end sm:self-auto flex-shrink-0">
-                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-1">
-                      <span>{stats.exerciseCount} mvts</span>
-                      {stats.totalSets > 0 && (
-                        <>
-                          <span className="text-slate-300 dark:text-slate-700">·</span>
-                          <span>{stats.totalSets} sets</span>
-                        </>
-                      )}
-                      {stats.supersetCount > 0 && (
-                        <>
-                          <span className="text-slate-300 dark:text-slate-700">·</span>
-                          <span className="text-indigo-600 dark:text-indigo-400">
-                            {stats.supersetCount} SS
-                          </span>
-                        </>
-                      )}
-                      {builderMode === 'edit' && stats.exerciseCount > 0 && (
-                        <span
-                          className={`ml-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            stats.loggedCount === stats.exerciseCount
-                              ? 'bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300'
-                              : 'bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                          }`}
-                        >
-                          {stats.loggedCount}/{stats.exerciseCount} logged
-                        </span>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => handleAddExerciseToDay(day.dayIndex)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-slate-700 dark:text-slate-200 hover:text-emerald-700 dark:hover:text-emerald-300 border border-slate-200 dark:border-slate-700 transition-all"
-                    >
-                      <Plus className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                      Add
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveDay(day.dayIndex)}
-                      title="Delete Day"
-                      className="p-1.5 text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl transition-colors"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                {/* Collapsed Drag Drop Cue */}
-                {isCollapsed && draggedBlock && isDropHighlighted && (
-                  <div className="px-4 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/40 rounded-b-2xl flex items-center justify-center gap-1.5 border-t border-emerald-200/70 dark:border-emerald-800/70">
-                    <ArrowUpDown className="w-3.5 h-3.5" />
-                    Drop {draggedBlock.label} into {day.dayLabel}
-                  </div>
-                )}
-
-                {/* Expanded Day Body */}
-                {!isCollapsed && (
-                  <div>
-                    {day.exercises.length === 0 ? (
-                      <div
-                        onDragOver={(e) => handleDayContainerDragOver(e, day.dayIndex)}
-                        onDrop={(e) => handleDayContainerDrop(e, day.dayIndex, 0)}
-                        className={`m-3 p-8 text-center rounded-xl border-2 border-dashed transition-all space-y-2 ${
-                          isDropHighlighted
-                            ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200'
-                            : 'bg-slate-50/50 dark:bg-slate-800/20 border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500'
-                        }`}
-                      >
-                        <p className="text-xs font-medium">
-                          {draggedBlock
-                            ? `Drop ${draggedBlock.label} here into ${day.dayLabel}`
-                            : 'No movements scheduled for this day yet. Click "+ Add" above or drop a movement here.'}
-                        </p>
-                      </div>
-                    ) : (
-                      <>
-                        {/* Quiet Desktop Column Header Strip */}
-                        <div className="hidden lg:grid lg:grid-cols-[minmax(0,1fr)_272px_76px_156px] gap-3 px-4 py-2 bg-slate-50/40 dark:bg-slate-900/60 border-b border-slate-100 dark:border-slate-800/80 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500 select-none">
-                          <span className="pl-7">Movement</span>
-                          <span>Targets (Sets × Reps · Load / Cardio)</span>
-                          <span className="text-center">Rest</span>
-                          <span className="text-right">Actions</span>
-                        </div>
-
-                        {/* Clean Divider List of Blocks */}
-                        <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                          {dayBlocks.map((block, bIdx) => {
-                            const isDragged =
-                              draggedBlock?.dayIndex === day.dayIndex &&
-                              draggedBlock?.blockIndex === bIdx
-                            const isOverBefore =
-                              dragOverTarget?.dayIndex === day.dayIndex &&
-                              dragOverTarget?.blockIndex === bIdx &&
-                              !dragOverTarget?.isEndZone
-
-                            if (block.type === 'single') {
-                              const ex = block.exercise.raw
-                              return (
-                                <div key={ex.tempId} className="relative">
-                                  {isOverBefore && (
-                                    <div className="h-0.5 bg-emerald-500 shadow-sm shadow-emerald-500/50" />
-                                  )}
-                                  <div
-                                    draggable={true}
-                                    onDragStart={(e) =>
-                                      handleBlockDragStart(
-                                        e,
-                                        day.dayIndex,
-                                        bIdx,
-                                        `"${ex.exerciseName}"`
-                                      )
-                                    }
-                                    onDragEnd={handleDragEnd}
-                                    onDragOver={(e) => handleBlockDragOver(e, day.dayIndex, bIdx)}
-                                    onDrop={(e) => handleBlockDrop(e, day.dayIndex, bIdx)}
-                                    className={isDragged ? 'opacity-30 transition-opacity' : ''}
-                                  >
-                                    <PlanBuilderRow
-                                      exercise={ex}
-                                      slotLabel={`${block.slotNumber}.`}
-                                      dayIndex={day.dayIndex}
-                                      allDays={days}
-                                      exercisesList={exercisesList}
-                                      isEditMode={builderMode === 'edit'}
-                                      isInSuperset={false}
-                                      blockIndex={bIdx}
-                                      totalBlocks={dayBlocks.length}
-                                      onSelectExercise={handleSelectExercise}
-                                      onUpdateField={handleUpdateExercise}
-                                      onUpdateRest={handleUpdateRestSeconds}
-                                      onLinkWithNext={handleLinkBlockWithNext}
-                                      onUnlinkFromSuperset={handleUnlinkExercise}
-                                      onMoveBlock={handleMoveBlock}
-                                      onMoveSupersetMember={handleMoveSupersetMember}
-                                      onMoveToDay={handleMoveSingleToDay}
-                                      onRemove={handleRemoveExercise}
-                                    />
-                                  </div>
-                                </div>
-                              )
-                            }
-
-                            // Indigo Superset Container Block
-                            const firstLabel = block.exercises[0]?.subLabel
-                            const lastLabel =
-                              block.exercises[block.exercises.length - 1]?.subLabel
-                            const lastMember =
-                              block.exercises[block.exercises.length - 1]?.exercise.raw
-
-                            return (
-                              <div key={block.groupId} className="relative p-2.5 sm:p-3">
-                                {isOverBefore && (
-                                  <div className="h-0.5 bg-indigo-500 rounded-full mb-2 shadow-sm shadow-indigo-500/50" />
-                                )}
-                                <div
-                                  draggable={true}
-                                  onDragStart={(e) =>
-                                    handleBlockDragStart(
-                                      e,
-                                      day.dayIndex,
-                                      bIdx,
-                                      `Superset ${firstLabel}–${lastLabel}`
-                                    )
-                                  }
-                                  onDragEnd={handleDragEnd}
-                                  onDragOver={(e) => handleBlockDragOver(e, day.dayIndex, bIdx)}
-                                  onDrop={(e) => handleBlockDrop(e, day.dayIndex, bIdx)}
-                                  className={`rounded-2xl border border-l-4 border-indigo-200/90 dark:border-indigo-800/80 border-l-indigo-500 dark:border-l-indigo-400 bg-indigo-50/35 dark:bg-indigo-950/20 p-2.5 sm:p-3 space-y-1.5 transition-all ${
-                                    isDragged ? 'opacity-30' : ''
-                                  }`}
-                                >
-                                  {/* Superset Header */}
-                                  <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
-                                    <div className="flex items-center gap-1.5">
-                                      <span
-                                        className="cursor-grab active:cursor-grabbing p-0.5 text-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 rounded"
-                                        title="Drag entire superset within day or onto another day"
-                                      >
-                                        <GripVertical className="w-4 h-4" />
-                                      </span>
-                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700">
-                                        <Link2 className="w-2.5 h-2.5" />
-                                        Superset {firstLabel}–{lastLabel}
-                                      </span>
-                                    </div>
-
-                                    <div
-                                      className="flex items-center gap-1"
-                                      onMouseDown={(e) => e.stopPropagation()}
-                                    >
-                                      {bIdx < dayBlocks.length - 1 && (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            handleLinkBlockWithNext(day.dayIndex, bIdx)
-                                          }
-                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold text-indigo-700 dark:text-indigo-300 bg-white dark:bg-slate-900 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-700 transition-colors"
-                                        >
-                                          <Plus className="w-3 h-3" /> Add Next
-                                        </button>
-                                      )}
-                                      <button
-                                        type="button"
-                                        disabled={bIdx === 0}
-                                        onClick={() =>
-                                          handleMoveBlock(day.dayIndex, bIdx, day.dayIndex, bIdx - 1)
-                                        }
-                                        title="Move superset up"
-                                        className="p-1 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                                      >
-                                        <ChevronUp className="w-3.5 h-3.5" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={bIdx === dayBlocks.length - 1}
-                                        onClick={() =>
-                                          handleMoveBlock(day.dayIndex, bIdx, day.dayIndex, bIdx + 1)
-                                        }
-                                        title="Move superset down"
-                                        className="p-1 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                                      >
-                                        <ChevronDown className="w-3.5 h-3.5" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          handleUngroupSuperset(day.dayIndex, block.groupId)
-                                        }
-                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-bold text-slate-600 dark:text-slate-300 hover:text-amber-700 dark:hover:text-amber-300 bg-white dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-amber-950/40 border border-slate-200 dark:border-slate-700 transition-colors"
-                                      >
-                                        <Unlink className="w-3 h-3" /> Ungroup
-                                      </button>
-                                    </div>
-                                  </div>
-
-                                  {/* Superset Members + Connectors */}
-                                  <div>
-                                    {block.exercises.map((member, mIdx) => (
-                                      <div key={member.exercise.id}>
-                                        <PlanBuilderRow
-                                          exercise={member.exercise.raw}
-                                          slotLabel={member.subLabel}
-                                          dayIndex={day.dayIndex}
-                                          allDays={days}
-                                          exercisesList={exercisesList}
-                                          isEditMode={builderMode === 'edit'}
-                                          isInSuperset={true}
-                                          blockIndex={bIdx}
-                                          totalBlocks={dayBlocks.length}
-                                          groupId={block.groupId}
-                                          memberIndex={mIdx}
-                                          totalMembers={block.exercises.length}
-                                          onSelectExercise={handleSelectExercise}
-                                          onUpdateField={handleUpdateExercise}
-                                          onUpdateRest={handleUpdateRestSeconds}
-                                          onLinkWithNext={handleLinkBlockWithNext}
-                                          onUnlinkFromSuperset={handleUnlinkExercise}
-                                          onMoveBlock={handleMoveBlock}
-                                          onMoveSupersetMember={handleMoveSupersetMember}
-                                          onMoveToDay={handleMoveSingleToDay}
-                                          onRemove={handleRemoveExercise}
-                                        />
-                                        {mIdx < block.exercises.length - 1 && (
-                                          <SupersetConnector
-                                            editable
-                                            restSeconds={member.exercise.rest_seconds}
-                                            onChangeRest={(secs) =>
-                                              handleUpdateRestSeconds(
-                                                day.dayIndex,
-                                                member.exercise.id,
-                                                secs
-                                              )
-                                            }
-                                          />
-                                        )}
-                                      </div>
-                                    ))}
-                                  </div>
-
-                                  {/* Optional Rest Between Rounds */}
-                                  {lastMember && (
-                                    <div
-                                      className="pt-1 flex items-center justify-end gap-1.5 text-[11px]"
-                                      onMouseDown={(e) => e.stopPropagation()}
-                                    >
-                                      <Clock className="w-3 h-3 text-indigo-500 dark:text-indigo-400" />
-                                      <span className="text-indigo-700 dark:text-indigo-300 font-semibold">
-                                        Rest between rounds:
-                                      </span>
-                                      <input
-                                        type="number"
-                                        min="0"
-                                        step="5"
-                                        inputMode="numeric"
-                                        value={lastMember.restSeconds ?? ''}
-                                        onChange={(e) =>
-                                          handleUpdateRestSeconds(
-                                            day.dayIndex,
-                                            lastMember.tempId,
-                                            parseRestSecondsInput(e.target.value)
-                                          )
-                                        }
-                                        placeholder="opt"
-                                        className="w-14 px-1.5 py-0.5 rounded-lg bg-white dark:bg-slate-800 border border-indigo-200 dark:border-slate-700 text-center font-mono text-[11px] font-bold text-slate-900 dark:text-white placeholder-slate-400 focus:border-indigo-500 outline-none"
-                                      />
-                                      <span className="text-slate-500 dark:text-slate-400">s</span>
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                            )
-                          })}
-                        </div>
-
-                        {/* End-of-Day Drop Zone when dragging */}
-                        {draggedBlock && (
-                          <div
-                            onDragOver={(e) => {
-                              e.preventDefault()
-                              e.stopPropagation()
-                              setDragOverTarget({
-                                dayIndex: day.dayIndex,
-                                blockIndex: dayBlocks.length,
-                                isEndZone: true,
-                              })
-                            }}
-                            onDrop={(e) => handleDayContainerDrop(e, day.dayIndex, dayBlocks.length)}
-                            className={`m-3 py-2 px-4 rounded-xl border-2 border-dashed text-center transition-all ${
-                              isDropHighlighted
-                                ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
-                                : 'border-slate-300 dark:border-slate-700 text-slate-400 bg-slate-50/40 dark:bg-slate-800/20'
-                            }`}
-                          >
-                            <p className="text-xs font-semibold flex items-center justify-center gap-1.5">
-                              <ArrowUpDown className="w-3.5 h-3.5" />
-                              Drop to move {draggedBlock.label} to end of {day.dayLabel}
-                            </p>
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-            )
-          })
-        )}
-      </div>
-
-      {/* Subtle Footer Summary & Action Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-slate-200/80 dark:border-slate-800">
-        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-          <Dumbbell className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-          <span>
-            {days.length} training day{days.length === 1 ? '' : 's'} · {totalExercisesCount}{' '}
-            movement{totalExercisesCount === 1 ? '' : 's'} ·{' '}
-            <span className="capitalize">{splitType.replace(/_/g, ' ')}</span>
-          </span>
-        </div>
-
-        <div className="flex items-center gap-3 self-end sm:self-auto">
-          <button
-            type="button"
-            onClick={() => navigate(cancelDestination)}
-            className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            onClick={handlePrimarySubmit}
-            disabled={saving}
-            className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs shadow-md shadow-emerald-600/20 transition-all"
-          >
-            <Check className="w-3.5 h-3.5 stroke-[3]" />
-            {primaryButtonLabel()}
-          </button>
-        </div>
-      </div>
-
-      {/* Confirmation Modal when creating a new plan over an existing active plan */}
-      {showConfirmModal && activeRecipientPlan && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="relative w-full max-w-lg rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-6 sm:p-8 space-y-6">
-            <div className="flex items-start gap-4">
-              <div className="w-12 h-12 rounded-2xl bg-amber-100 dark:bg-amber-950/80 text-amber-600 dark:text-amber-400 flex items-center justify-center flex-shrink-0 border border-amber-200 dark:border-amber-800">
-                <AlertTriangle className="w-6 h-6 stroke-[2.5]" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="text-xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-                  Replace Active Workout Plan?
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {isCoach && assignTarget === 'client'
-                    ? 'This client already has an ongoing active training split.'
-                    : 'You already have an active training split scheduled.'}
-                </p>
-              </div>
-            </div>
-
-            <div className="p-4 rounded-2xl bg-amber-50/60 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60 text-xs sm:text-sm text-slate-700 dark:text-slate-300 space-y-2">
-              <p>
-                <span className="font-bold text-slate-900 dark:text-white">
-                  {isCoach && assignTarget === 'client'
-                    ? selectedClient?.display_name || selectedClient?.email || 'This client'
-                    : 'Your account'}
-                </span>{' '}
-                currently has an active workout routine:
-              </p>
-              <div className="pl-3 border-l-2 border-amber-500 font-mono text-xs text-amber-900 dark:text-amber-200">
-                <p className="font-bold uppercase tracking-wider">
-                  {activeRecipientPlan.split_type.replace(/_/g, ' ')}
-                </p>
-                <p className="text-slate-600 dark:text-slate-400">
-                  Week of {activeRecipientPlan.week_start}
-                </p>
-              </div>
-              <p className="pt-1 text-slate-600 dark:text-slate-400">
-                Creating a new plan for the same week will overwrite it. If you want to modify targets while keeping logged workouts intact, use{' '}
-                <strong className="text-slate-800 dark:text-slate-200">Edit Existing</strong> instead.
-              </p>
-            </div>
-
-            <div className="flex flex-col-reverse sm:flex-row items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowConfirmModal(false)}
-                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-sm transition-all"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  setShowConfirmModal(false)
-                  await executeCreatePlan()
-                }}
-                disabled={saving}
-                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold text-sm shadow-md shadow-amber-600/20 transition-all flex items-center justify-center gap-2"
-              >
-                <Check className="w-4 h-4 stroke-[3]" />
-                {saving ? 'Replacing...' : 'Yes, Replace Active Plan'}
-              </button>
-            </div>
+            )}
           </div>
         </div>
       )}
-
-      {/* Caution Confirmation Modal when loading a saved plan while an active plan or unsaved edits exist */}
-      {pendingLoadPlan && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="caution-load-saved-plan-title"
-          onClick={() => !loadingSavedPlanId && setPendingLoadPlan(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-150"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="relative w-full max-w-lg rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-6 sm:p-8 space-y-5"
-          >
-            <div className="flex items-start gap-4">
-              <div className="w-12 h-12 rounded-2xl bg-amber-100 dark:bg-amber-950/80 text-amber-600 dark:text-amber-400 flex items-center justify-center flex-shrink-0 border border-amber-200 dark:border-amber-800">
-                <AlertTriangle className="w-6 h-6 stroke-[2.5]" />
-              </div>
-              <div className="space-y-1">
-                <h3
-                  id="caution-load-saved-plan-title"
-                  className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white tracking-tight"
-                >
-                  Load &ldquo;{pendingLoadPlan.name}&rdquo;?
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Please review before switching your Plan Builder workspace.
-                </p>
-              </div>
-            </div>
-
-            <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60 text-xs sm:text-sm text-slate-700 dark:text-slate-300 space-y-2.5">
-              {activeRecipientPlan && (
-                <p>
-                  <strong className="text-slate-900 dark:text-white">
-                    {isCoach && assignTarget === 'client'
-                      ? selectedClient?.display_name || selectedClient?.email || 'This client'
-                      : 'You'}
-                  </strong>{' '}
-                  currently have an active plan (
-                  <span className="font-mono font-semibold text-amber-900 dark:text-amber-200">
-                    {activeRecipientPlan.split_type.replace(/_/g, ' ')} · Week of{' '}
-                    {activeRecipientPlan.week_start}
-                  </span>
-                  ). Loading this saved plan switches Plan Builder into{' '}
-                  <strong className="text-slate-900 dark:text-white">Create New</strong> mode. Your
-                  current active plan and its workout logs stay safe until you click{' '}
-                  <strong className="text-slate-900 dark:text-white">
-                    {isCoach && assignTarget === 'client' ? 'Assign Plan' : 'Save & Activate'}
-                  </strong>
-                  .
-                </p>
-              )}
-              {isDirty && (
-                <p className="text-amber-900 dark:text-amber-200 font-semibold">
-                  You have unsaved edits in the current Plan Builder canvas that will be replaced in
-                  the draft editor.
-                </p>
-              )}
-            </div>
-
-            <div className="flex flex-col-reverse sm:flex-row items-center justify-end gap-3 pt-1">
-              <button
-                type="button"
-                disabled={Boolean(loadingSavedPlanId)}
-                onClick={() => setPendingLoadPlan(null)}
-                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs sm:text-sm transition-all"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={Boolean(loadingSavedPlanId)}
-                onClick={() => executeLoadSavedPlan(pendingLoadPlan)}
-                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-bold text-xs sm:text-sm shadow-md shadow-amber-600/20 transition-all flex items-center justify-center gap-2"
-              >
-                <Download className="w-4 h-4" />
-                {loadingSavedPlanId ? 'Loading...' : 'Yes, Load Saved Plan'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Saved Plans Collection Drawer */}
-      <SavedPlansDrawer
-        isOpen={isSavedPlansDrawerOpen}
-        onClose={() => setIsSavedPlansDrawerOpen(false)}
-        savedPlans={savedPlans}
-        count={savedPlansCount}
-        limit={savedPlansLimit}
-        loading={loadingSavedPlans}
-        loadingPlanId={loadingSavedPlanId}
-        deletingPlanId={deletingSavedPlanId}
-        linkedSavedPlanId={linkedSavedPlan?.id ?? null}
-        recipientLabel={recipientDisplayName}
-        onLoadPlan={requestLoadSavedPlan}
-        onDeletePlan={handleDeleteSavedPlan}
-        onSaveCurrent={handleOpenSavePlanModal}
-      />
-
-      {/* Save Current Plan to Library Modal */}
-      <SavePlanModal
-        isOpen={isSavePlanModalOpen}
-        onClose={() => setIsSavePlanModalOpen(false)}
-        savedPlans={savedPlans}
-        count={savedPlansCount}
-        limit={savedPlansLimit}
-        linkedSavedPlan={linkedSavedPlan}
-        dayCount={days.length}
-        exerciseCount={totalExercisesCount}
-        splitLabel={SPLIT_OPTIONS.find((o) => o.value === splitType)?.label || splitType}
-        onSaveNew={handleCreateSavedPlan}
-        onUpdateExisting={handleUpdateSavedPlan}
-        onOpenLibrary={() => setIsSavedPlansDrawerOpen(true)}
-      />
     </div>
   )
 }

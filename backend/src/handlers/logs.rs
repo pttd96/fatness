@@ -318,7 +318,7 @@ pub async fn batch_log_exercises(
     // 1. Verify plan belongs to auth_user
     let mut plan = sqlx::query_as::<_, WeeklyPlan>(
         r#"
-        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
         FROM public.weekly_plans
         WHERE id = $1 AND user_id = $2
         "#,
@@ -422,7 +422,7 @@ pub async fn batch_log_exercises(
     // 5. Refresh plan status and return full WeeklyPlanWithExercises
     if let Some(refreshed) = sqlx::query_as::<_, WeeklyPlan>(
         r#"
-        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
         FROM public.weekly_plans
         WHERE id = $1
         "#,

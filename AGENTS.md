@@ -16,11 +16,11 @@ When the user asks you to implement, modify, or debug a feature on any page, use
 - **Workout Logging Session:**
   - File: [`frontend/src/pages/Workout.tsx`](frontend/src/pages/Workout.tsx)
   - Features: Previous/Next day switch, Set logging textarea, Target parameters, Form tutorial link.
-- **Plan Builder (Single Plan Create & Edit Workspace):**
+- **Plan Builder (Collapsible Plans Hub & Focused Editor):**
   - File: [`frontend/src/pages/PlanBuilder.tsx`](frontend/src/pages/PlanBuilder.tsx)
-  - Components: [`frontend/src/components/SavedPlansDrawer.tsx`](frontend/src/components/SavedPlansDrawer.tsx), [`frontend/src/components/SavePlanModal.tsx`](frontend/src/components/SavePlanModal.tsx)
+  - Components: [`frontend/src/components/PlanListCard.tsx`](frontend/src/components/PlanListCard.tsx), [`frontend/src/components/PlanEditorView.tsx`](frontend/src/components/PlanEditorView.tsx), [`frontend/src/components/PlanBuilderRow.tsx`](frontend/src/components/PlanBuilderRow.tsx)
   - Helpers: [`frontend/src/lib/planBuilder.ts`](frontend/src/lib/planBuilder.ts)
-  - Features: Unified Create New Plan & Edit Existing Plan (log-preserving `PUT` sync) for both Myself and Coach Clients (`/builder?clientId=...&mode=edit|new`), Split templates, Saved Plans collection (5 client / 20 coach limit, update or save copy, safe-load caution), Drag-and-drop block reordering (within & across days), Superset controls, Athlete log visibility, Roll Over to Next Week.
+  - Features: Unified collapsible Plans List Hub (single pinned Active plan with Effective Date + `Not Saved` indicator when coach-assigned/unlinked, Saved Plans with 5 client / 20 coach limit, Share/Edit/Delete icons, Set Active & Assign to Client), Focused full-page Editor (`← Back to My Plans`, log-preserving Active+Saved sync, drag-and-drop block reordering, supersets, Roll Over to Next Week, and Coach Client deep-links `/builder?clientId=...&mode=edit|new`).
 - **Exercise Catalog / Movement Library:**
   - Files: [`frontend/src/pages/ExerciseCatalog.tsx`](frontend/src/pages/ExerciseCatalog.tsx), [`frontend/src/pages/ExerciseDetail.tsx`](frontend/src/pages/ExerciseDetail.tsx) (`/exercises/:id`)
   - Components: [`frontend/src/components/ExerciseDetailModal.tsx`](frontend/src/components/ExerciseDetailModal.tsx), [`frontend/src/components/YouTubeEmbedPlayer.tsx`](frontend/src/components/YouTubeEmbedPlayer.tsx)

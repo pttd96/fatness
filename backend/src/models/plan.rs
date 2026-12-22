@@ -16,6 +16,7 @@ pub struct WeeklyPlan {
     pub status: String,
     pub created_by: Option<String>,
     pub updated_by: Option<String>,
+    pub saved_plan_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -82,6 +83,8 @@ pub struct CreatePlanRequest {
     pub week_start: NaiveDate,
     pub split_type: String,
     #[serde(default)]
+    pub saved_plan_id: Option<Uuid>,
+    #[serde(default)]
     pub exercises: Vec<CreatePlannedExerciseInput>,
 }
 
@@ -117,6 +120,8 @@ pub struct UpdatePlannedExerciseItem {
 pub struct UpdatePlanRequest {
     pub week_start: NaiveDate,
     pub split_type: String,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub saved_plan_id: Option<Option<Uuid>>,
     #[serde(default)]
     pub exercises: Vec<UpdatePlannedExerciseItem>,
 }

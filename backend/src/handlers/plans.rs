@@ -104,10 +104,10 @@ pub async fn get_current_plan(
 
     let plan = sqlx::query_as::<_, WeeklyPlan>(
         r#"
-        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
         FROM public.weekly_plans
         WHERE user_id = $1 AND (week_start = $2 OR status = 'active')
-        ORDER BY week_start DESC
+        ORDER BY (status = 'active') DESC, week_start DESC
         LIMIT 1
         "#,
     )
@@ -146,7 +146,7 @@ pub async fn get_plan(
 ) -> Result<Json<WeeklyPlanWithExercises>, AppError> {
     let plan = sqlx::query_as::<_, WeeklyPlan>(
         r#"
-        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
         FROM public.weekly_plans
         WHERE id = $1 AND user_id = $2
         "#,
@@ -206,6 +206,32 @@ pub async fn list_plans(
     Ok(Json(plans))
 }
 
+async fn verify_owned_saved_plan_id(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    owner_user_id: Uuid,
+    saved_plan_id: Option<Uuid>,
+) -> Result<Option<Uuid>, AppError> {
+    if let Some(sp_id) = saved_plan_id {
+        let owns = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM public.saved_plans WHERE id = $1 AND user_id = $2)",
+        )
+        .bind(sp_id)
+        .bind(owner_user_id)
+        .fetch_one(&mut **tx)
+        .await?;
+
+        if !owns {
+            return Err(AppError::BadRequest(
+                "Referenced saved_plan_id does not exist or does not belong to this user"
+                    .to_string(),
+            ));
+        }
+        Ok(Some(sp_id))
+    } else {
+        Ok(None)
+    }
+}
+
 pub async fn create_plan(
     auth_user: AuthUser,
     State(state): State<AppState>,
@@ -214,19 +240,35 @@ pub async fn create_plan(
     let email = auth_user.email.clone();
     let mut tx = state.db.begin().await?;
 
+    let verified_saved_plan_id =
+        verify_owned_saved_plan_id(&mut tx, auth_user.user_id, payload.saved_plan_id).await?;
+
+    // Enforce single active weekly plan per user
+    sqlx::query(
+        "UPDATE public.weekly_plans SET status = 'completed' WHERE user_id = $1 AND status = 'active' AND week_start != $2",
+    )
+    .bind(auth_user.user_id)
+    .bind(payload.week_start)
+    .execute(&mut *tx)
+    .await?;
+
     let plan = sqlx::query_as::<_, WeeklyPlan>(
         r#"
-        INSERT INTO public.weekly_plans (user_id, week_start, split_type, status, created_by, updated_by, created_at)
-        VALUES ($1, $2, $3, 'active', $4, $4, now())
+        INSERT INTO public.weekly_plans (user_id, week_start, split_type, status, created_by, updated_by, saved_plan_id, created_at)
+        VALUES ($1, $2, $3, 'active', $4, $4, $5, now())
         ON CONFLICT (user_id, week_start)
-        DO UPDATE SET split_type = EXCLUDED.split_type, status = 'active', updated_by = EXCLUDED.updated_by
-        RETURNING id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        DO UPDATE SET split_type = EXCLUDED.split_type,
+                      status = 'active',
+                      updated_by = EXCLUDED.updated_by,
+                      saved_plan_id = EXCLUDED.saved_plan_id
+        RETURNING id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
         "#,
     )
     .bind(auth_user.user_id)
     .bind(payload.week_start)
     .bind(&payload.split_type)
     .bind(&email)
+    .bind(verified_saved_plan_id)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -532,7 +574,7 @@ pub async fn reorder_planned_exercises(
     // 1. Verify plan exists and belongs to auth_user
     let plan = sqlx::query_as::<_, WeeklyPlan>(
         r#"
-        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
         FROM public.weekly_plans
         WHERE id = $1 AND user_id = $2
         "#,
@@ -706,14 +748,21 @@ pub(crate) async fn sync_plan_in_place(
     }
 
     // 2. Update plan metadata without altering status
+    let update_saved_plan_link = payload.saved_plan_id.is_some();
+    let next_saved_plan_id = match payload.saved_plan_id {
+        Some(maybe_id) => verify_owned_saved_plan_id(tx, owner_user_id, maybe_id).await?,
+        None => None,
+    };
+
     let plan = sqlx::query_as::<_, WeeklyPlan>(
         r#"
         UPDATE public.weekly_plans
         SET week_start = $1,
             split_type = $2,
-            updated_by = COALESCE($3, updated_by)
+            updated_by = COALESCE($3, updated_by),
+            saved_plan_id = CASE WHEN $6 THEN $7 ELSE saved_plan_id END
         WHERE id = $4 AND user_id = $5
-        RETURNING id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        RETURNING id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
         "#,
     )
     .bind(payload.week_start)
@@ -721,6 +770,8 @@ pub(crate) async fn sync_plan_in_place(
     .bind(actor_email)
     .bind(plan_id)
     .bind(owner_user_id)
+    .bind(update_saved_plan_link)
+    .bind(next_saved_plan_id)
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| AppError::NotFound(format!("Plan {} not found", plan_id)))?;
@@ -879,7 +930,7 @@ pub async fn rollover_plan(
 
     let latest_plan = sqlx::query_as::<_, WeeklyPlan>(
         r#"
-        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
         FROM public.weekly_plans
         WHERE user_id = $1
         ORDER BY week_start DESC
@@ -897,19 +948,31 @@ pub async fn rollover_plan(
 
     let mut tx = state.db.begin().await?;
 
+    sqlx::query(
+        "UPDATE public.weekly_plans SET status = 'completed' WHERE user_id = $1 AND status = 'active' AND week_start != $2",
+    )
+    .bind(auth_user.user_id)
+    .bind(new_week_start)
+    .execute(&mut *tx)
+    .await?;
+
     let plan = sqlx::query_as::<_, WeeklyPlan>(
         r#"
-        INSERT INTO public.weekly_plans (user_id, week_start, split_type, status, created_by, updated_by, created_at)
-        VALUES ($1, $2, $3, 'active', $4, $4, now())
+        INSERT INTO public.weekly_plans (user_id, week_start, split_type, status, created_by, updated_by, saved_plan_id, created_at)
+        VALUES ($1, $2, $3, 'active', $4, $4, $5, now())
         ON CONFLICT (user_id, week_start)
-        DO UPDATE SET split_type = EXCLUDED.split_type, status = 'active', updated_by = EXCLUDED.updated_by
-        RETURNING id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        DO UPDATE SET split_type = EXCLUDED.split_type,
+                      status = 'active',
+                      updated_by = EXCLUDED.updated_by,
+                      saved_plan_id = EXCLUDED.saved_plan_id
+        RETURNING id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
         "#,
     )
     .bind(auth_user.user_id)
     .bind(new_week_start)
     .bind(&latest_plan.split_type)
     .bind(&email)
+    .bind(latest_plan.saved_plan_id)
     .fetch_one(&mut *tx)
     .await?;
 

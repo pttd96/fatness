@@ -81,6 +81,7 @@ export interface WeeklyPlan {
   status: 'generated' | 'active' | 'completed'
   created_by?: string | null
   updated_by?: string | null
+  saved_plan_id?: string | null
   created_at: string
 }
 
@@ -94,6 +95,7 @@ export interface WeeklyPlanWithExercises {
   status: 'generated' | 'active' | 'completed'
   created_by?: string | null
   updated_by?: string | null
+  saved_plan_id?: string | null
   created_at: string
   exercises: PlannedExerciseWithDetails[]
 }
@@ -126,6 +128,7 @@ export interface CreatePlannedExerciseInput {
 export interface CreatePlanRequest {
   week_start: string
   split_type: string
+  saved_plan_id?: string | null
   exercises: CreatePlannedExerciseInput[]
 }
 
@@ -149,6 +152,7 @@ export interface UpdatePlannedExerciseItem {
 export interface UpdatePlanRequest {
   week_start: string
   split_type: string
+  saved_plan_id?: string | null
   exercises: UpdatePlannedExerciseItem[]
 }
 

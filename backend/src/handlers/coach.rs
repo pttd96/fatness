@@ -59,7 +59,7 @@ pub async fn list_coach_clients(
     for client in clients {
         let plan = sqlx::query_as::<_, WeeklyPlan>(
             r#"
-            SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+            SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
             FROM public.weekly_plans
             WHERE user_id = $1
             ORDER BY (status = 'active') DESC, week_start DESC
@@ -178,7 +178,7 @@ pub async fn lookup_client(
     // 2. Fetch client's latest weekly plan (active or completed)
     let plan = sqlx::query_as::<_, WeeklyPlan>(
         r#"
-        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
         FROM public.weekly_plans
         WHERE user_id = $1
         ORDER BY week_start DESC
@@ -251,7 +251,7 @@ pub async fn create_or_update_client_plan(
     // Check if client currently has an active plan
     let existing_active_plan = sqlx::query_as::<_, WeeklyPlan>(
         r#"
-        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
         FROM public.weekly_plans
         WHERE user_id = $1 AND status = 'active'
         LIMIT 1
@@ -276,11 +276,14 @@ pub async fn create_or_update_client_plan(
 
     let plan = sqlx::query_as::<_, WeeklyPlan>(
         r#"
-        INSERT INTO public.weekly_plans (user_id, week_start, split_type, status, created_by, updated_by, created_at)
-        VALUES ($1, $2, $3, 'active', $4, $4, now())
+        INSERT INTO public.weekly_plans (user_id, week_start, split_type, status, created_by, updated_by, saved_plan_id, created_at)
+        VALUES ($1, $2, $3, 'active', $4, $4, NULL, now())
         ON CONFLICT (user_id, week_start)
-        DO UPDATE SET split_type = EXCLUDED.split_type, status = 'active', updated_by = EXCLUDED.updated_by
-        RETURNING id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        DO UPDATE SET split_type = EXCLUDED.split_type,
+                      status = 'active',
+                      updated_by = EXCLUDED.updated_by,
+                      saved_plan_id = NULL
+        RETURNING id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
         "#,
     )
     .bind(client_id)
@@ -467,7 +470,7 @@ pub async fn add_client_planned_exercise(
     // 1. Get client's active weekly plan
     let plan = sqlx::query_as::<_, WeeklyPlan>(
         r#"
-        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
         FROM public.weekly_plans
         WHERE user_id = $1 AND status = 'active'
         ORDER BY week_start DESC
@@ -712,7 +715,7 @@ pub async fn rollover_client_plan(
     // 2. Fetch client's latest plan to copy
     let latest_plan = sqlx::query_as::<_, WeeklyPlan>(
         r#"
-        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
         FROM public.weekly_plans
         WHERE user_id = $1
         ORDER BY week_start DESC
@@ -730,20 +733,32 @@ pub async fn rollover_client_plan(
 
     let mut tx = state.db.begin().await?;
 
+    sqlx::query(
+        "UPDATE public.weekly_plans SET status = 'completed' WHERE user_id = $1 AND status = 'active' AND week_start != $2",
+    )
+    .bind(client_id)
+    .bind(new_week_start)
+    .execute(&mut *tx)
+    .await?;
+
     // 3. Create or update the new weekly plan
     let plan = sqlx::query_as::<_, WeeklyPlan>(
         r#"
-        INSERT INTO public.weekly_plans (user_id, week_start, split_type, status, created_by, updated_by, created_at)
-        VALUES ($1, $2, $3, 'active', $4, $4, now())
+        INSERT INTO public.weekly_plans (user_id, week_start, split_type, status, created_by, updated_by, saved_plan_id, created_at)
+        VALUES ($1, $2, $3, 'active', $4, $4, $5, now())
         ON CONFLICT (user_id, week_start)
-        DO UPDATE SET split_type = EXCLUDED.split_type, status = 'active', updated_by = EXCLUDED.updated_by
-        RETURNING id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        DO UPDATE SET split_type = EXCLUDED.split_type,
+                      status = 'active',
+                      updated_by = EXCLUDED.updated_by,
+                      saved_plan_id = EXCLUDED.saved_plan_id
+        RETURNING id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
         "#,
     )
     .bind(client_id)
     .bind(new_week_start)
     .bind(&latest_plan.split_type)
     .bind(&coach_email)
+    .bind(latest_plan.saved_plan_id)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -850,7 +865,7 @@ pub async fn update_client_plan_day(
     // 1. Get client's active weekly plan
     let plan = sqlx::query_as::<_, WeeklyPlan>(
         r#"
-        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
         FROM public.weekly_plans
         WHERE user_id = $1 AND status = 'active'
         ORDER BY week_start DESC
@@ -902,7 +917,7 @@ pub async fn reorder_client_plan_exercises(
     // 1. Get client's active weekly plan
     let plan = sqlx::query_as::<_, WeeklyPlan>(
         r#"
-        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
         FROM public.weekly_plans
         WHERE user_id = $1 AND status = 'active'
         ORDER BY week_start DESC
@@ -1016,7 +1031,7 @@ pub async fn get_coach_client(
 
     let plan = sqlx::query_as::<_, WeeklyPlan>(
         r#"
-        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, created_at
+        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
         FROM public.weekly_plans
         WHERE user_id = $1
         ORDER BY (status = 'active') DESC, week_start DESC
