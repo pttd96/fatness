@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Clock,
   Dumbbell,
+  ExternalLink,
   Flame,
   Heart,
   Info,
@@ -481,8 +482,19 @@ export function Workout() {
                       >
                         {orderLabel}
                       </span>
-                      <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
-                        {exercise.exercise_name}
+                      <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white min-w-0">
+                        <Link
+                          to={`/exercises/${exercise.exercise_id}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={`Open ${exercise.exercise_name} details & form video in new tab`}
+                          className="group/exlink inline-flex items-center gap-1.5 max-w-full hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 rounded-md"
+                        >
+                          <span className="truncate group-hover/exlink:underline underline-offset-2">
+                            {exercise.exercise_name}
+                          </span>
+                          <ExternalLink className="w-3.5 h-3.5 flex-shrink-0 text-slate-400 dark:text-slate-500 group-hover/exlink:text-emerald-600 dark:group-hover/exlink:text-emerald-400 transition-colors" />
+                        </Link>
                       </h2>
                       {isCardio && (
                         <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] uppercase tracking-wider font-bold bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-800 flex-shrink-0">
