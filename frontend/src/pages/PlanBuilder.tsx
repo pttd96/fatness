@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowUpDown,
+  Bookmark,
+  BookmarkPlus,
   Calendar,
   Check,
   CheckCircle2,
@@ -12,8 +14,10 @@ import {
   ChevronUp,
   Clock,
   Copy,
+  Download,
   Dumbbell,
   Edit3,
+  FolderOpen,
   GripVertical,
   Layers,
   Link2,
@@ -26,10 +30,13 @@ import {
   User,
   Users,
   Wand2,
+  X,
 } from 'lucide-react'
 import { api } from '../lib/api'
 import { SupersetConnector } from '../components/SupersetConnector'
 import { PlanBuilderRow } from '../components/PlanBuilderRow'
+import { SavePlanModal } from '../components/SavePlanModal'
+import { SavedPlansDrawer } from '../components/SavedPlansDrawer'
 import {
   buildDayBlocks,
   linkBlockWithNext,
@@ -42,6 +49,7 @@ import {
 } from '../lib/supersets'
 import {
   builderDaysToCreatePayload,
+  builderDaysToSavedPlanExercises,
   builderDaysToUpdatePayload,
   computeDayStats,
   fromSupersetAdapters,
@@ -51,6 +59,7 @@ import {
   moveSingleExerciseToDay,
   normalizeSplitType,
   planToBuilderDays,
+  savedPlanToBuilderDays,
   serializeBuilderDraft,
   SPLIT_TEMPLATES,
   toSupersetAdapters,
@@ -63,6 +72,7 @@ import type {
   ClientLookupResponse,
   Exercise,
   ExerciseType,
+  SavedPlanSummary,
   SplitType,
   WeeklyPlanWithExercises,
 } from '../types'
@@ -123,6 +133,23 @@ export function PlanBuilder() {
   const [searchError, setSearchError] = useState<string | null>(null)
   const [showConfirmModal, setShowConfirmModal] = useState(false)
 
+  // Saved Plans Collection State
+  const [savedPlans, setSavedPlans] = useState<SavedPlanSummary[]>([])
+  const [savedPlansCount, setSavedPlansCount] = useState(0)
+  const [savedPlansLimit, setSavedPlansLimit] = useState<number>(isCoach ? 20 : 5)
+  const [loadingSavedPlans, setLoadingSavedPlans] = useState(false)
+  const [loadingSavedPlanId, setLoadingSavedPlanId] = useState<string | null>(null)
+  const [deletingSavedPlanId, setDeletingSavedPlanId] = useState<string | null>(null)
+  const [isSavedPlansDrawerOpen, setIsSavedPlansDrawerOpen] = useState(false)
+  const [isSavePlanModalOpen, setIsSavePlanModalOpen] = useState(false)
+  const [linkedSavedPlan, setLinkedSavedPlan] = useState<{
+    id: string
+    name: string
+    description: string | null
+  } | null>(null)
+  const [pendingLoadPlan, setPendingLoadPlan] = useState<SavedPlanSummary | null>(null)
+  const skipNextUrlSyncRef = useRef(false)
+
   // Drag & Drop State (block-level so supersets never split)
   const [draggedBlock, setDraggedBlock] = useState<{
     dayIndex: number
@@ -148,6 +175,24 @@ export function PlanBuilder() {
     }, 4500)
   }, [])
 
+  const refreshSavedPlans = useCallback(async () => {
+    setLoadingSavedPlans(true)
+    try {
+      const resp = await api.savedPlans.list()
+      setSavedPlans(resp.items || [])
+      setSavedPlansCount(resp.count ?? (resp.items?.length || 0))
+      setSavedPlansLimit(resp.limit ?? (isCoach ? 20 : 5))
+    } catch (err) {
+      console.error('Failed to load saved plans:', err)
+    } finally {
+      setLoadingSavedPlans(false)
+    }
+  }, [isCoach])
+
+  useEffect(() => {
+    refreshSavedPlans()
+  }, [refreshSavedPlans])
+
   const hydrateFromExistingPlan = useCallback((plan: WeeklyPlanWithExercises) => {
     const nextSplit = normalizeSplitType(plan.split_type)
     const hydratedDays = planToBuilderDays(plan)
@@ -158,6 +203,7 @@ export function PlanBuilder() {
 
     setBuilderMode('edit')
     setEditingPlan(plan)
+    setLinkedSavedPlan(null)
     setWeekStart(plan.week_start)
     setSplitType(nextSplit)
     setDays(finalDays)
@@ -178,6 +224,7 @@ export function PlanBuilder() {
 
     setBuilderMode('create')
     setEditingPlan(null)
+    setLinkedSavedPlan(null)
     setWeekStart(nextWeek)
     setSplitType(chosenSplit)
     setDays(nextDays)
@@ -190,6 +237,11 @@ export function PlanBuilder() {
 
   // Initial data load (catalog + personal/client context based on URL params)
   useEffect(() => {
+    if (skipNextUrlSyncRef.current) {
+      skipNextUrlSyncRef.current = false
+      return
+    }
+
     let cancelled = false
 
     async function init() {
@@ -740,6 +792,134 @@ export function PlanBuilder() {
     }
   }
 
+  // Saved Plan Collection Handlers
+  const handleOpenSavePlanModal = () => {
+    if (days.length === 0 || days.every((d) => d.exercises.length === 0)) {
+      setErrorBanner('Please add at least one day and exercise before saving to your library.')
+      return
+    }
+    setErrorBanner(null)
+    setIsSavePlanModalOpen(true)
+  }
+
+  const handleCreateSavedPlan = async (name: string, description: string | null) => {
+    const formattedExercises = builderDaysToSavedPlanExercises(days)
+    const created = await api.savedPlans.create({
+      name,
+      description,
+      split_type: splitType,
+      exercises: formattedExercises,
+    })
+    setLinkedSavedPlan({
+      id: created.id,
+      name: created.name,
+      description: created.description,
+    })
+    await refreshSavedPlans()
+    showNotice(`Saved "${created.name}" to your library!`)
+  }
+
+  const handleUpdateSavedPlan = async (
+    id: string,
+    name: string,
+    description: string | null
+  ) => {
+    const formattedExercises = builderDaysToSavedPlanExercises(days)
+    const updated = await api.savedPlans.update(id, {
+      name,
+      description,
+      split_type: splitType,
+      exercises: formattedExercises,
+    })
+    setLinkedSavedPlan({
+      id: updated.id,
+      name: updated.name,
+      description: updated.description,
+    })
+    await refreshSavedPlans()
+    showNotice(`Updated saved plan "${updated.name}" in your library!`)
+  }
+
+  const handleDeleteSavedPlan = async (plan: SavedPlanSummary) => {
+    const confirmed = window.confirm(
+      `Delete "${plan.name}" from your saved plans? Existing active weekly plans will not be affected.`
+    )
+    if (!confirmed) return
+
+    setDeletingSavedPlanId(plan.id)
+    try {
+      await api.savedPlans.delete(plan.id)
+      if (linkedSavedPlan?.id === plan.id) {
+        setLinkedSavedPlan(null)
+      }
+      await refreshSavedPlans()
+      showNotice(`Deleted "${plan.name}" from your library.`)
+    } catch (err: any) {
+      setErrorBanner(err.message || 'Failed to delete saved plan.')
+    } finally {
+      setDeletingSavedPlanId(null)
+    }
+  }
+
+  const executeLoadSavedPlan = async (summary: SavedPlanSummary) => {
+    setLoadingSavedPlanId(summary.id)
+    setErrorBanner(null)
+    try {
+      const fullPlan = await api.savedPlans.get(summary.id)
+      const nextSplit = normalizeSplitType(fullPlan.split_type)
+      const hydratedDays = savedPlanToBuilderDays(fullPlan)
+      const finalDays =
+        hydratedDays.length > 0
+          ? hydratedDays
+          : [{ dayIndex: 1, dayLabel: 'Day 1', exercises: [] }]
+      const nextWeek = getMondayOfCurrentWeek()
+
+      const params: Record<string, string> = { mode: 'new' }
+      if (isCoach && assignTarget === 'client' && selectedClient) {
+        params.clientId = selectedClient.client_id
+      }
+      if (urlMode !== 'new') {
+        skipNextUrlSyncRef.current = true
+        setSearchParams(params, { replace: true })
+      }
+
+      setBuilderMode('create')
+      setEditingPlan(null)
+      setWeekStart(nextWeek)
+      setSplitType(nextSplit)
+      setDays(finalDays)
+      setSavedSnapshot(serializeBuilderDraft(nextWeek, nextSplit, finalDays))
+      setLinkedSavedPlan({
+        id: fullPlan.id,
+        name: fullPlan.name,
+        description: fullPlan.description,
+      })
+      setFocusedDayIndex(null)
+      setCollapsedDays({})
+      setSetupOpen(false)
+      setIsSavedPlansDrawerOpen(false)
+      setPendingLoadPlan(null)
+      showNotice(
+        activeRecipientPlan
+          ? `Loaded "${fullPlan.name}" in Create New mode. Your active plan stays untouched until you Save & Activate.`
+          : `Loaded "${fullPlan.name}" into Plan Builder!`
+      )
+    } catch (err: any) {
+      setErrorBanner(err.message || 'Failed to load saved plan.')
+    } finally {
+      setLoadingSavedPlanId(null)
+    }
+  }
+
+  const requestLoadSavedPlan = (plan: SavedPlanSummary) => {
+    if (activeRecipientPlan || isDirty) {
+      setIsSavedPlansDrawerOpen(false)
+      setPendingLoadPlan(plan)
+      return
+    }
+    executeLoadSavedPlan(plan)
+  }
+
   // Save Flows
   const executeUpdateExistingPlan = async () => {
     if (!editingPlan) return
@@ -920,6 +1100,24 @@ export function PlanBuilder() {
             )}
           </span>
 
+          {/* Linked Saved Plan Pill */}
+          {linkedSavedPlan && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/80 max-w-[190px]">
+              <Bookmark className="w-3 h-3 flex-shrink-0" />
+              <span className="truncate" title={`From saved plan: ${linkedSavedPlan.name}`}>
+                {linkedSavedPlan.name}
+              </span>
+              <button
+                type="button"
+                onClick={() => setLinkedSavedPlan(null)}
+                title="Unlink from saved plan"
+                className="p-0.5 rounded hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors flex-shrink-0"
+              >
+                <X className="w-2.5 h-2.5" />
+              </button>
+            </span>
+          )}
+
           {/* Unsaved Changes Indicator */}
           {isDirty && (
             <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/80">
@@ -929,8 +1127,31 @@ export function PlanBuilder() {
           )}
         </div>
 
-        {/* Right: Plan Setup toggle, Roll Over, Save CTA */}
+        {/* Right: Saved Plans, Save to Library, Plan Setup toggle, Roll Over, Save CTA */}
         <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap self-end sm:self-auto">
+          <button
+            type="button"
+            onClick={() => setIsSavedPlansDrawerOpen(true)}
+            title={`Open your saved plans (${savedPlansCount}/${savedPlansLimit})`}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/80 transition-all"
+          >
+            <FolderOpen className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            <span className="hidden lg:inline">Saved Plans</span>
+            <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-extrabold bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300">
+              {savedPlansCount}/{savedPlansLimit}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenSavePlanModal}
+            title="Save current plan to your reusable library"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-300 border-emerald-200/90 dark:border-emerald-800/80 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 transition-all"
+          >
+            <BookmarkPlus className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Save to Library</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setSetupOpen((prev) => !prev)}
@@ -1193,6 +1414,50 @@ export function PlanBuilder() {
               )}
             </div>
           </div>
+
+          {/* Row 4: Quick-Load from My Saved Plans */}
+          {savedPlans.length > 0 && (
+            <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
+                  <FolderOpen className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  Load from My Saved Plans ({savedPlansCount}/{savedPlansLimit})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsSavedPlansDrawerOpen(true)}
+                  className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline"
+                >
+                  Manage all →
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                {savedPlans.slice(0, 4).map((sp) => (
+                  <button
+                    key={sp.id}
+                    type="button"
+                    disabled={Boolean(loadingSavedPlanId)}
+                    onClick={() => requestLoadSavedPlan(sp)}
+                    className={`text-left p-2.5 rounded-xl border transition-all group ${
+                      linkedSavedPlan?.id === sp.id
+                        ? 'bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700'
+                        : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-white dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate group-hover:text-emerald-700 dark:group-hover:text-emerald-400">
+                        {sp.name}
+                      </span>
+                      <Download className="w-3 h-3 text-slate-400 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 flex-shrink-0" />
+                    </div>
+                    <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
+                      {sp.day_count}d · {sp.exercise_count} ex · {sp.split_type.replace(/_/g, ' ')}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1798,6 +2063,122 @@ export function PlanBuilder() {
           </div>
         </div>
       )}
+
+      {/* Caution Confirmation Modal when loading a saved plan while an active plan or unsaved edits exist */}
+      {pendingLoadPlan && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="caution-load-saved-plan-title"
+          onClick={() => !loadingSavedPlanId && setPendingLoadPlan(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative w-full max-w-lg rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-6 sm:p-8 space-y-5"
+          >
+            <div className="flex items-start gap-4">
+              <div className="w-12 h-12 rounded-2xl bg-amber-100 dark:bg-amber-950/80 text-amber-600 dark:text-amber-400 flex items-center justify-center flex-shrink-0 border border-amber-200 dark:border-amber-800">
+                <AlertTriangle className="w-6 h-6 stroke-[2.5]" />
+              </div>
+              <div className="space-y-1">
+                <h3
+                  id="caution-load-saved-plan-title"
+                  className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white tracking-tight"
+                >
+                  Load &ldquo;{pendingLoadPlan.name}&rdquo;?
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Please review before switching your Plan Builder workspace.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60 text-xs sm:text-sm text-slate-700 dark:text-slate-300 space-y-2.5">
+              {activeRecipientPlan && (
+                <p>
+                  <strong className="text-slate-900 dark:text-white">
+                    {isCoach && assignTarget === 'client'
+                      ? selectedClient?.display_name || selectedClient?.email || 'This client'
+                      : 'You'}
+                  </strong>{' '}
+                  currently have an active plan (
+                  <span className="font-mono font-semibold text-amber-900 dark:text-amber-200">
+                    {activeRecipientPlan.split_type.replace(/_/g, ' ')} · Week of{' '}
+                    {activeRecipientPlan.week_start}
+                  </span>
+                  ). Loading this saved plan switches Plan Builder into{' '}
+                  <strong className="text-slate-900 dark:text-white">Create New</strong> mode. Your
+                  current active plan and its workout logs stay safe until you click{' '}
+                  <strong className="text-slate-900 dark:text-white">
+                    {isCoach && assignTarget === 'client' ? 'Assign Plan' : 'Save & Activate'}
+                  </strong>
+                  .
+                </p>
+              )}
+              {isDirty && (
+                <p className="text-amber-900 dark:text-amber-200 font-semibold">
+                  You have unsaved edits in the current Plan Builder canvas that will be replaced in
+                  the draft editor.
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row items-center justify-end gap-3 pt-1">
+              <button
+                type="button"
+                disabled={Boolean(loadingSavedPlanId)}
+                onClick={() => setPendingLoadPlan(null)}
+                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-bold text-xs sm:text-sm transition-all"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(loadingSavedPlanId)}
+                onClick={() => executeLoadSavedPlan(pendingLoadPlan)}
+                className="w-full sm:w-auto px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-bold text-xs sm:text-sm shadow-md shadow-amber-600/20 transition-all flex items-center justify-center gap-2"
+              >
+                <Download className="w-4 h-4" />
+                {loadingSavedPlanId ? 'Loading...' : 'Yes, Load Saved Plan'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Saved Plans Collection Drawer */}
+      <SavedPlansDrawer
+        isOpen={isSavedPlansDrawerOpen}
+        onClose={() => setIsSavedPlansDrawerOpen(false)}
+        savedPlans={savedPlans}
+        count={savedPlansCount}
+        limit={savedPlansLimit}
+        loading={loadingSavedPlans}
+        loadingPlanId={loadingSavedPlanId}
+        deletingPlanId={deletingSavedPlanId}
+        linkedSavedPlanId={linkedSavedPlan?.id ?? null}
+        recipientLabel={recipientDisplayName}
+        onLoadPlan={requestLoadSavedPlan}
+        onDeletePlan={handleDeleteSavedPlan}
+        onSaveCurrent={handleOpenSavePlanModal}
+      />
+
+      {/* Save Current Plan to Library Modal */}
+      <SavePlanModal
+        isOpen={isSavePlanModalOpen}
+        onClose={() => setIsSavePlanModalOpen(false)}
+        savedPlans={savedPlans}
+        count={savedPlansCount}
+        limit={savedPlansLimit}
+        linkedSavedPlan={linkedSavedPlan}
+        dayCount={days.length}
+        exerciseCount={totalExercisesCount}
+        splitLabel={SPLIT_OPTIONS.find((o) => o.value === splitType)?.label || splitType}
+        onSaveNew={handleCreateSavedPlan}
+        onUpdateExisting={handleUpdateSavedPlan}
+        onOpenLibrary={() => setIsSavedPlansDrawerOpen(true)}
+      />
     </div>
   )
 }

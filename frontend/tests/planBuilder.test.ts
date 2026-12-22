@@ -2,16 +2,18 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   builderDaysToCreatePayload,
+  builderDaysToSavedPlanExercises,
   builderDaysToUpdatePayload,
   computeDayStats,
   computePlanProgress,
   moveBlockAcrossDays,
   moveSingleExerciseToDay,
   planToBuilderDays,
+  savedPlanToBuilderDays,
   serializeBuilderDraft,
   type BuilderDay,
 } from '../src/lib/planBuilder.ts'
-import type { WeeklyPlanWithExercises } from '../src/types/index.ts'
+import type { SavedPlanWithExercises, WeeklyPlanWithExercises } from '../src/types/index.ts'
 
 function makeSamplePlan(): WeeklyPlanWithExercises {
   return {
@@ -250,5 +252,63 @@ describe('planBuilder helpers', () => {
     days[0].exercises[0].targetWeightKg = 90
     const snap3 = serializeBuilderDraft('2026-12-21', 'upper_lower', days)
     assert.notEqual(snap1, snap3)
+  })
+
+  it('builderDaysToSavedPlanExercises strips logs/IDs and savedPlanToBuilderDays hydrates fresh rows', () => {
+    const activeDays = planToBuilderDays(makeSamplePlan())
+    const savedPayload = builderDaysToSavedPlanExercises(activeDays)
+
+    assert.equal(savedPayload.length, 3)
+    assert.equal('id' in savedPayload[0], false)
+    assert.equal('actual_log' in savedPayload[0], false)
+    assert.equal(savedPayload[0].superset_group, 'SUPERSET_1')
+    assert.equal(savedPayload[0].rest_seconds, 15)
+    assert.equal(savedPayload[2].target_sets, null)
+    assert.equal(savedPayload[2].target_duration_minutes, 30)
+    assert.equal(savedPayload[2].target_intensity, 'Zone 2')
+
+    const savedPlan: SavedPlanWithExercises = {
+      id: 'sp-1',
+      user_id: 'user-1',
+      name: 'Saved Upper/Lower',
+      description: 'Reusable collection routine',
+      split_type: 'upper_lower',
+      visibility: 'private',
+      share_slug: null,
+      forked_from_id: null,
+      metadata: {},
+      created_at: '2026-12-22T00:00:00Z',
+      updated_at: '2026-12-22T00:00:00Z',
+      exercises: savedPayload.map((item, idx) => ({
+        id: `spe-${idx + 1}`,
+        saved_plan_id: 'sp-1',
+        exercise_id: item.exercise_id,
+        day_label: item.day_label,
+        day_index: item.day_index,
+        exercise_order: item.exercise_order,
+        target_sets: item.target_sets ?? null,
+        target_reps: item.target_reps ?? null,
+        target_weight_kg: item.target_weight_kg ?? null,
+        target_duration_minutes: item.target_duration_minutes ?? null,
+        target_distance_km: item.target_distance_km ?? null,
+        target_intensity: item.target_intensity ?? null,
+        coaching_notes: item.coaching_notes ?? null,
+        superset_group: item.superset_group ?? null,
+        rest_seconds: item.rest_seconds ?? null,
+        exercise_name: idx === 2 ? 'Treadmill Run' : idx === 1 ? 'Barbell Row' : 'Bench Press',
+        exercise_type: idx === 2 ? 'cardio' : 'strength',
+        muscle_group: idx === 2 ? null : idx === 1 ? 'back' : 'chest',
+        youtube_url: null,
+      })),
+    }
+
+    const hydrated = savedPlanToBuilderDays(savedPlan)
+    assert.equal(hydrated.length, 2)
+    assert.equal(hydrated[0].exercises[0].plannedExerciseId, undefined)
+    assert.equal(hydrated[0].exercises[0].actualLog, undefined)
+    assert.equal(hydrated[0].exercises[0].loggedAt, undefined)
+    assert.equal(hydrated[0].exercises[0].supersetGroup, 'SUPERSET_1')
+    assert.equal(hydrated[1].exercises[0].exerciseType, 'cardio')
+    assert.equal(hydrated[1].exercises[0].targetDurationMinutes, 30)
   })
 })

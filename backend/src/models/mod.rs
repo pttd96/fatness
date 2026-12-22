@@ -4,6 +4,7 @@ pub mod notification;
 pub mod plan;
 pub mod planned_exercise;
 pub mod profile;
+pub mod saved_plan;
 
 #[allow(unused_imports)]
 pub use coach::*;
@@ -17,3 +18,5 @@ pub use plan::*;
 pub use planned_exercise::*;
 #[allow(unused_imports)]
 pub use profile::*;
+#[allow(unused_imports)]
+pub use saved_plan::*;

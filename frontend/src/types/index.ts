@@ -251,3 +251,86 @@ export interface NotificationListResponse {
   notifications: Notification[]
   unread_count: number
 }
+
+export type SavedPlanVisibility = 'private' | 'unlisted' | 'public'
+
+export interface SavedPlanSummary {
+  id: string
+  name: string
+  description: string | null
+  split_type: string
+  visibility: SavedPlanVisibility
+  share_slug: string | null
+  forked_from_id: string | null
+  day_count: number
+  exercise_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface SavedPlanListResponse {
+  items: SavedPlanSummary[]
+  count: number
+  limit: number
+}
+
+export interface SavedPlanExerciseWithDetails {
+  id: string
+  saved_plan_id: string
+  exercise_id: string
+  day_label: string
+  day_index: number
+  exercise_order: number
+  target_sets: number | null
+  target_reps: string | null
+  target_weight_kg: number | null
+  target_duration_minutes?: number | null
+  target_distance_km?: number | null
+  target_intensity?: string | null
+  coaching_notes: string | null
+  superset_group?: string | null
+  rest_seconds?: number | null
+  exercise_name: string
+  exercise_type?: ExerciseType
+  muscle_group: string | null
+  youtube_url: string | null
+}
+
+export interface SavedPlanWithExercises {
+  id: string
+  user_id: string
+  name: string
+  description: string | null
+  split_type: string
+  visibility: SavedPlanVisibility
+  share_slug: string | null
+  forked_from_id: string | null
+  metadata: Record<string, any>
+  created_at: string
+  updated_at: string
+  exercises: SavedPlanExerciseWithDetails[]
+}
+
+export interface SavedPlanExerciseInput {
+  exercise_id: string
+  day_label: string
+  day_index: number
+  exercise_order: number
+  target_sets?: number | null
+  target_reps?: string | null
+  target_weight_kg?: number | null
+  target_duration_minutes?: number | null
+  target_distance_km?: number | null
+  target_intensity?: string | null
+  coaching_notes?: string | null
+  superset_group?: string | null
+  rest_seconds?: number | null
+}
+
+export interface SavePlanRequest {
+  name: string
+  description?: string | null
+  split_type: string
+  exercises: SavedPlanExerciseInput[]
+  metadata?: Record<string, any>
+}

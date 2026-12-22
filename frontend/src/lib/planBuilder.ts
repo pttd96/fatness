@@ -8,6 +8,8 @@ import type {
   CreatePlannedExerciseInput,
   Exercise,
   ExerciseType,
+  SavedPlanExerciseInput,
+  SavedPlanWithExercises,
   SplitType,
   UpdatePlannedExerciseItem,
   WeeklyPlanWithExercises,
@@ -210,6 +212,88 @@ export function builderDaysToUpdatePayload(days: BuilderDay[]): UpdatePlannedExe
   })
 
   return formattedExercises
+}
+
+/**
+ * Converts a SavedPlanWithExercises into fresh BuilderDays with brand-new tempIds
+ * and zero plannedExerciseId / actualLog / loggedAt fields so active plan logs
+ * can never leak or collide when applying a saved template.
+ */
+export function savedPlanToBuilderDays(
+  savedPlan: SavedPlanWithExercises | null | undefined
+): BuilderDay[] {
+  if (!savedPlan || !savedPlan.exercises || savedPlan.exercises.length === 0) return []
+
+  const sorted = [...savedPlan.exercises].sort((a, b) => {
+    if (a.day_index !== b.day_index) return a.day_index - b.day_index
+    return (a.exercise_order || 0) - (b.exercise_order || 0)
+  })
+
+  const daysMap = new Map<number, BuilderDay>()
+  const nonce = Date.now().toString(36)
+
+  sorted.forEach((ex, idx) => {
+    if (!daysMap.has(ex.day_index)) {
+      daysMap.set(ex.day_index, {
+        dayIndex: ex.day_index,
+        dayLabel: ex.day_label || `Day ${ex.day_index}`,
+        exercises: [],
+      })
+    }
+
+    const day = daysMap.get(ex.day_index)!
+    day.exercises.push({
+      tempId: `saved-${ex.day_index}-${idx}-${nonce}`,
+      exerciseId: ex.exercise_id,
+      exerciseName: ex.exercise_name,
+      exerciseType: ex.exercise_type || 'strength',
+      muscleGroup: ex.muscle_group,
+      targetSets: ex.target_sets ?? 3,
+      targetReps: ex.target_reps ?? '8-10',
+      targetWeightKg: ex.target_weight_kg ?? 0,
+      targetDurationMinutes: ex.target_duration_minutes ?? null,
+      targetDistanceKm: ex.target_distance_km ?? null,
+      targetIntensity: ex.target_intensity ?? '',
+      coachingNotes: ex.coaching_notes ?? '',
+      supersetGroup: ex.superset_group ?? null,
+      restSeconds: ex.rest_seconds ?? null,
+      youtubeUrl: ex.youtube_url ?? null,
+    })
+  })
+
+  return Array.from(daysMap.values()).sort((a, b) => a.dayIndex - b.dayIndex)
+}
+
+/**
+ * Converts current BuilderDays into log-free SavedPlanExerciseInput items
+ * ready for `POST /saved-plans` or `PUT /saved-plans/:id`.
+ */
+export function builderDaysToSavedPlanExercises(days: BuilderDay[]): SavedPlanExerciseInput[] {
+  const formatted: SavedPlanExerciseInput[] = []
+
+  days.forEach((day) => {
+    const normalized = fromSupersetAdapters(normalizeDayOrder(toSupersetAdapters(day.exercises)))
+    normalized.forEach((ex, orderIdx) => {
+      const isCardio = ex.exerciseType === 'cardio'
+      formatted.push({
+        exercise_id: ex.exerciseId,
+        day_label: day.dayLabel.trim() || `Day ${day.dayIndex}`,
+        day_index: day.dayIndex,
+        exercise_order: orderIdx + 1,
+        target_sets: isCardio ? null : ex.targetSets,
+        target_reps: isCardio ? null : ex.targetReps,
+        target_weight_kg: isCardio ? null : ex.targetWeightKg,
+        target_duration_minutes: isCardio ? (ex.targetDurationMinutes ?? null) : null,
+        target_distance_km: isCardio ? (ex.targetDistanceKm ?? null) : null,
+        target_intensity: isCardio ? ex.targetIntensity?.trim() || null : null,
+        coaching_notes: ex.coachingNotes.trim() || null,
+        superset_group: ex.supersetGroup ?? null,
+        rest_seconds: ex.restSeconds ?? null,
+      })
+    })
+  })
+
+  return formatted
 }
 
 /**

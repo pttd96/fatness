@@ -12,6 +12,9 @@ import type {
   PlannedExerciseWithDetails,
   PlanSummary,
   RolloverPlanRequest,
+  SavedPlanListResponse,
+  SavedPlanWithExercises,
+  SavePlanRequest,
   UpdatePlanRequest,
   UpdatePlannedExerciseTargets,
   UserProfile,
@@ -199,6 +202,25 @@ export const api = {
     generate: () =>
       apiFetch<{ message: string }>('/plans/generate', {
         method: 'POST',
+      }),
+  },
+
+  savedPlans: {
+    list: () => apiFetch<SavedPlanListResponse>('/saved-plans'),
+    get: (id: string) => apiFetch<SavedPlanWithExercises>(`/saved-plans/${id}`),
+    create: (data: SavePlanRequest) =>
+      apiFetch<SavedPlanWithExercises>('/saved-plans', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    update: (id: string, data: SavePlanRequest) =>
+      apiFetch<SavedPlanWithExercises>(`/saved-plans/${id}`, {
+        method: 'PUT',
+        body: JSON.stringify(data),
+      }),
+    delete: (id: string) =>
+      apiFetch<void>(`/saved-plans/${id}`, {
+        method: 'DELETE',
       }),
   },
 

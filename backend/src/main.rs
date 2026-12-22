@@ -161,6 +161,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             put(handlers::logs::batch_log_exercises),
         )
         .route("/plans/generate", post(handlers::plans::generate_plan))
+        // Saved plan collection routes
+        .route(
+            "/saved-plans",
+            get(handlers::saved_plans::list_saved_plans)
+                .post(handlers::saved_plans::create_saved_plan),
+        )
+        .route(
+            "/saved-plans/{id}",
+            get(handlers::saved_plans::get_saved_plan)
+                .put(handlers::saved_plans::update_saved_plan)
+                .delete(handlers::saved_plans::delete_saved_plan),
+        )
         // Planned exercise routes
         .route(
             "/planned-exercises/{id}",

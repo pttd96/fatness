@@ -4,6 +4,7 @@ pub mod logs;
 pub mod notifications;
 pub mod plans;
 pub mod profile;
+pub mod saved_plans;
 
 #[allow(unused_imports)]
 pub use coach::*;
@@ -17,3 +18,5 @@ pub use notifications::*;
 pub use plans::*;
 #[allow(unused_imports)]
 pub use profile::*;
+#[allow(unused_imports)]
+pub use saved_plans::*;

@@ -18,8 +18,9 @@ When the user asks you to implement, modify, or debug a feature on any page, use
   - Features: Previous/Next day switch, Set logging textarea, Target parameters, Form tutorial link.
 - **Plan Builder (Single Plan Create & Edit Workspace):**
   - File: [`frontend/src/pages/PlanBuilder.tsx`](frontend/src/pages/PlanBuilder.tsx)
+  - Components: [`frontend/src/components/SavedPlansDrawer.tsx`](frontend/src/components/SavedPlansDrawer.tsx), [`frontend/src/components/SavePlanModal.tsx`](frontend/src/components/SavePlanModal.tsx)
   - Helpers: [`frontend/src/lib/planBuilder.ts`](frontend/src/lib/planBuilder.ts)
-  - Features: Unified Create New Plan & Edit Existing Plan (log-preserving `PUT` sync) for both Myself and Coach Clients (`/builder?clientId=...&mode=edit|new`), Split templates, Drag-and-drop block reordering (within & across days), Superset controls, Athlete log visibility, Roll Over to Next Week.
+  - Features: Unified Create New Plan & Edit Existing Plan (log-preserving `PUT` sync) for both Myself and Coach Clients (`/builder?clientId=...&mode=edit|new`), Split templates, Saved Plans collection (5 client / 20 coach limit, update or save copy, safe-load caution), Drag-and-drop block reordering (within & across days), Superset controls, Athlete log visibility, Roll Over to Next Week.
 - **Exercise Catalog / Movement Library:**
   - Files: [`frontend/src/pages/ExerciseCatalog.tsx`](frontend/src/pages/ExerciseCatalog.tsx), [`frontend/src/pages/ExerciseDetail.tsx`](frontend/src/pages/ExerciseDetail.tsx) (`/exercises/:id`)
   - Components: [`frontend/src/components/ExerciseDetailModal.tsx`](frontend/src/components/ExerciseDetailModal.tsx), [`frontend/src/components/YouTubeEmbedPlayer.tsx`](frontend/src/components/YouTubeEmbedPlayer.tsx)
@@ -48,6 +49,7 @@ All backend code lives in [`backend/`](backend/):
 - **Coach endpoints & client plan editing:** [`backend/src/handlers/coach.rs`](backend/src/handlers/coach.rs)
 - **Exercise catalog endpoints:** [`backend/src/handlers/exercises.rs`](backend/src/handlers/exercises.rs)
 - **Plan & Plan Exercises endpoints:** [`backend/src/handlers/plans.rs`](backend/src/handlers/plans.rs)
+- **Saved Plan Collection endpoints:** [`backend/src/handlers/saved_plans.rs`](backend/src/handlers/saved_plans.rs) (`/saved-plans`, `/saved-plans/{id}`)
 - **Workout Log & Delete Planned Exercise:** [`backend/src/handlers/logs.rs`](backend/src/handlers/logs.rs)
 - **Supabase ES256 Auth Middleware:** [`backend/src/middleware/auth.rs`](backend/src/middleware/auth.rs)
 - **Data Models:** [`backend/src/models/`](backend/src/models/)
