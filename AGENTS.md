@@ -18,9 +18,9 @@ When the user asks you to implement, modify, or debug a feature on any page, use
   - Features: Previous/Next day switch, Set logging textarea, Target parameters, Form tutorial link.
 - **Plan Builder (Collapsible Plans Hub & Focused Editor):**
   - File: [`frontend/src/pages/PlanBuilder.tsx`](frontend/src/pages/PlanBuilder.tsx)
-  - Components: [`frontend/src/components/PlanListCard.tsx`](frontend/src/components/PlanListCard.tsx), [`frontend/src/components/PlanEditorView.tsx`](frontend/src/components/PlanEditorView.tsx), [`frontend/src/components/PlanBuilderRow.tsx`](frontend/src/components/PlanBuilderRow.tsx)
+  - Components: [`frontend/src/components/PlanListCard.tsx`](frontend/src/components/PlanListCard.tsx), [`frontend/src/components/PlanEditorView.tsx`](frontend/src/components/PlanEditorView.tsx), [`frontend/src/components/SharePlanModal.tsx`](frontend/src/components/SharePlanModal.tsx), [`frontend/src/components/PlanBuilderRow.tsx`](frontend/src/components/PlanBuilderRow.tsx)
   - Helpers: [`frontend/src/lib/planBuilder.ts`](frontend/src/lib/planBuilder.ts)
-  - Features: Unified collapsible Plans List Hub (single pinned Active plan with Effective Date + `Not Saved` indicator when coach-assigned/unlinked, Saved Plans with 5 client / 20 coach limit, Share/Edit/Delete icons, Set Active & Assign to Client), Focused full-page Editor (`← Back to My Plans`, log-preserving Active+Saved sync, drag-and-drop block reordering, supersets, Roll Over to Next Week, and Coach Client deep-links `/builder?clientId=...&mode=edit|new`).
+  - Features: Unified collapsible Plans List Hub (single pinned Active plan with Effective Date, `By You` / `From <Creator>` provenance labels, Saved Plans with strict 5 client / 20 coach limit, direct email Plan Sharing + notifications, Edit & Delete, Set Active & Coach Send-to-Client), Focused full-page Editor (`← Back to My Plans`, log-preserving Active+Saved sync, drag-and-drop block reordering, supersets, Roll Over to Next Week, and Coach Client deep-links `/builder?clientId=...&mode=edit|new`).
 - **Exercise Catalog / Movement Library:**
   - Files: [`frontend/src/pages/ExerciseCatalog.tsx`](frontend/src/pages/ExerciseCatalog.tsx), [`frontend/src/pages/ExerciseDetail.tsx`](frontend/src/pages/ExerciseDetail.tsx) (`/exercises/:id`)
   - Components: [`frontend/src/components/ExerciseDetailModal.tsx`](frontend/src/components/ExerciseDetailModal.tsx), [`frontend/src/components/YouTubeEmbedPlayer.tsx`](frontend/src/components/YouTubeEmbedPlayer.tsx)
@@ -49,7 +49,7 @@ All backend code lives in [`backend/`](backend/):
 - **Coach endpoints & client plan editing:** [`backend/src/handlers/coach.rs`](backend/src/handlers/coach.rs)
 - **Exercise catalog endpoints:** [`backend/src/handlers/exercises.rs`](backend/src/handlers/exercises.rs)
 - **Plan & Plan Exercises endpoints:** [`backend/src/handlers/plans.rs`](backend/src/handlers/plans.rs)
-- **Saved Plan Collection endpoints:** [`backend/src/handlers/saved_plans.rs`](backend/src/handlers/saved_plans.rs) (`/saved-plans`, `/saved-plans/{id}`)
+- **Saved Plan Collection & Sharing endpoints:** [`backend/src/handlers/saved_plans.rs`](backend/src/handlers/saved_plans.rs) (`/saved-plans`, `/saved-plans/{id}`, `/saved-plans/{id}/share`)
 - **Workout Log & Delete Planned Exercise:** [`backend/src/handlers/logs.rs`](backend/src/handlers/logs.rs)
 - **Supabase ES256 Auth Middleware:** [`backend/src/middleware/auth.rs`](backend/src/middleware/auth.rs)
 - **Data Models:** [`backend/src/models/`](backend/src/models/)

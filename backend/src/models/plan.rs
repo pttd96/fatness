@@ -83,6 +83,10 @@ pub struct CreatePlanRequest {
     pub week_start: NaiveDate,
     pub split_type: String,
     #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
     pub saved_plan_id: Option<Uuid>,
     #[serde(default)]
     pub exercises: Vec<CreatePlannedExerciseInput>,

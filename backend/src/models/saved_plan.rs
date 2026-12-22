@@ -27,6 +27,8 @@ pub struct SavedPlan {
     pub visibility: String,
     pub share_slug: Option<String>,
     pub forked_from_id: Option<Uuid>,
+    pub created_by: Option<String>,
+    pub created_by_name: Option<String>,
     pub metadata: serde_json::Value,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -41,10 +43,25 @@ pub struct SavedPlanSummary {
     pub visibility: String,
     pub share_slug: Option<String>,
     pub forked_from_id: Option<Uuid>,
+    pub created_by: Option<String>,
+    pub created_by_name: Option<String>,
     pub day_count: i64,
     pub exercise_count: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShareSavedPlanRequest {
+    pub recipient_email: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShareSavedPlanResponse {
+    pub shared_plan_id: Uuid,
+    pub recipient_email: String,
+    pub recipient_name: Option<String>,
+    pub plan_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

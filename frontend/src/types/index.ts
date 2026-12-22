@@ -128,6 +128,8 @@ export interface CreatePlannedExerciseInput {
 export interface CreatePlanRequest {
   week_start: string
   split_type: string
+  name?: string
+  description?: string | null
   saved_plan_id?: string | null
   exercises: CreatePlannedExerciseInput[]
 }
@@ -221,6 +223,7 @@ export type NotificationType =
   | 'plan_created'
   | 'plan_updated'
   | 'plan_replaced'
+  | 'plan_shared'
   | 'exercise_completed'
 
 export interface Notification {
@@ -266,6 +269,8 @@ export interface SavedPlanSummary {
   visibility: SavedPlanVisibility
   share_slug: string | null
   forked_from_id: string | null
+  created_by: string | null
+  created_by_name?: string | null
   day_count: number
   exercise_count: number
   created_at: string
@@ -309,10 +314,23 @@ export interface SavedPlanWithExercises {
   visibility: SavedPlanVisibility
   share_slug: string | null
   forked_from_id: string | null
+  created_by: string | null
+  created_by_name?: string | null
   metadata: Record<string, any>
   created_at: string
   updated_at: string
   exercises: SavedPlanExerciseWithDetails[]
+}
+
+export interface ShareSavedPlanRequest {
+  recipient_email: string
+}
+
+export interface ShareSavedPlanResponse {
+  shared_plan_id: string
+  recipient_email: string
+  recipient_name?: string | null
+  plan_name: string
 }
 
 export interface SavedPlanExerciseInput {

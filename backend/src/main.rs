@@ -173,6 +173,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .put(handlers::saved_plans::update_saved_plan)
                 .delete(handlers::saved_plans::delete_saved_plan),
         )
+        .route(
+            "/saved-plans/{id}/share",
+            post(handlers::saved_plans::share_saved_plan),
+        )
         // Planned exercise routes
         .route(
             "/planned-exercises/{id}",

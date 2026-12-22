@@ -14,6 +14,10 @@ use crate::{
         dissolve_singleton_supersets, fetch_plan_exercises, normalize_superset_group,
         sync_plan_in_place, validate_cardio_targets, validate_rest_seconds,
     },
+    handlers::saved_plans::{
+        enforce_saved_plan_quota_in_tx, fetch_saved_plan_by_id, fetch_saved_plan_exercises,
+        insert_saved_plan_exercises, validate_save_plan_payload,
+    },
     middleware::auth::CoachUser,
     models::{
         coach::{AddExerciseToDayRequest, ClientLookupResponse, UpdateDayLabelRequest, UpdatePlannedExerciseTargets},
@@ -23,6 +27,7 @@ use crate::{
         },
         planned_exercise::PlannedExerciseWithDetails,
         profile::UserProfile,
+        saved_plan::{SavePlanExerciseInput, SavePlanRequest, SavedPlanWithExercises},
     },
     AppState,
 };
@@ -236,8 +241,15 @@ pub async fn create_or_update_client_plan(
     State(state): State<AppState>,
     Path(client_id): Path<Uuid>,
     Json(payload): Json<CreatePlanRequest>,
-) -> Result<(StatusCode, Json<WeeklyPlanWithExercises>), AppError> {
-    let coach_email = coach.0.email.clone().unwrap_or_else(|| "coach".to_string());
+) -> Result<(StatusCode, Json<SavedPlanWithExercises>), AppError> {
+    let coach_email = coach
+        .0
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+        .unwrap_or_else(|| "coach".to_string());
 
     // Verify client exists
     let client_profile = sqlx::query_as::<_, UserProfile>(
@@ -248,138 +260,100 @@ pub async fn create_or_update_client_plan(
     .await?
     .ok_or_else(|| AppError::NotFound("Client does not exist".to_string()))?;
 
-    // Check if client currently has an active plan
-    let existing_active_plan = sqlx::query_as::<_, WeeklyPlan>(
-        r#"
-        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
-        FROM public.weekly_plans
-        WHERE user_id = $1 AND status = 'active'
-        LIMIT 1
-        "#,
-    )
-    .bind(client_id)
-    .fetch_optional(&state.db)
-    .await?;
+    let derived_name = payload
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| {
+            payload
+                .split_type
+                .replace('_', " ")
+                .split_whitespace()
+                .map(|w| {
+                    let mut chars = w.chars();
+                    match chars.next() {
+                        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                        None => String::new(),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
 
-    let is_replacement = existing_active_plan.is_some();
+    let save_req = SavePlanRequest {
+        name: derived_name,
+        description: payload.description.clone(),
+        split_type: payload.split_type.clone(),
+        exercises: payload
+            .exercises
+            .iter()
+            .map(|ex| SavePlanExerciseInput {
+                exercise_id: ex.exercise_id.clone(),
+                day_label: ex.day_label.clone(),
+                day_index: ex.day_index,
+                exercise_order: ex.exercise_order,
+                target_sets: ex.target_sets,
+                target_reps: ex.target_reps.clone(),
+                target_weight_kg: ex.target_weight_kg,
+                target_duration_minutes: ex.target_duration_minutes,
+                target_distance_km: ex.target_distance_km,
+                target_intensity: ex.target_intensity.clone(),
+                coaching_notes: ex.coaching_notes.clone(),
+                superset_group: ex.superset_group.clone(),
+                rest_seconds: ex.rest_seconds,
+            })
+            .collect(),
+        metadata: None,
+    };
+
+    let (name, description, split_type) = validate_save_plan_payload(&save_req)?;
+
+    let client_label = client_profile
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(client_profile.email.as_deref())
+        .unwrap_or("This client")
+        .to_string();
 
     let mut tx = state.db.begin().await?;
 
-    // If client had another active plan for a different week, mark it completed
-    sqlx::query(
-        "UPDATE public.weekly_plans SET status = 'completed' WHERE user_id = $1 AND status = 'active' AND week_start != $2"
-    )
-    .bind(client_id)
-    .bind(payload.week_start)
-    .execute(&mut *tx)
-    .await?;
+    // Enforce client's strict saved plan quota (5 for CLIENT, 20 for COACH)
+    enforce_saved_plan_quota_in_tx(&mut tx, client_id, Some(&client_label)).await?;
 
-    let plan = sqlx::query_as::<_, WeeklyPlan>(
+    // Deliver into the client's saved_plans without disrupting their active week
+    let new_saved_id = sqlx::query_scalar::<_, Uuid>(
         r#"
-        INSERT INTO public.weekly_plans (user_id, week_start, split_type, status, created_by, updated_by, saved_plan_id, created_at)
-        VALUES ($1, $2, $3, 'active', $4, $4, NULL, now())
-        ON CONFLICT (user_id, week_start)
-        DO UPDATE SET split_type = EXCLUDED.split_type,
-                      status = 'active',
-                      updated_by = EXCLUDED.updated_by,
-                      saved_plan_id = NULL
-        RETURNING id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
+        INSERT INTO public.saved_plans (
+            user_id, name, description, split_type, visibility, created_by, metadata, created_at, updated_at
+        )
+        VALUES ($1, $2, $3, $4, 'private', $5, '{}'::jsonb, now(), now())
+        RETURNING id
         "#,
     )
     .bind(client_id)
-    .bind(payload.week_start)
-    .bind(&payload.split_type)
+    .bind(&name)
+    .bind(&description)
+    .bind(&split_type)
     .bind(&coach_email)
     .fetch_one(&mut *tx)
     .await?;
 
-    // Delete existing exercises if overwriting this week's plan
-    sqlx::query("DELETE FROM public.planned_exercises WHERE weekly_plan_id = $1")
-        .bind(plan.id)
-        .execute(&mut *tx)
-        .await?;
+    insert_saved_plan_exercises(&mut tx, new_saved_id, &save_req.exercises).await?;
 
-    // Get a fallback exercise ID if needed
-    let first_db_exercise = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM public.exercises ORDER BY created_at ASC LIMIT 1",
+    // Link client to coach roster if not already linked
+    let _ = sqlx::query(
+        "UPDATE public.user_profiles SET coach_by = COALESCE(NULLIF(TRIM(coach_by), ''), $1) WHERE user_id = $2",
     )
-    .fetch_optional(&mut *tx)
-    .await?;
+    .bind(&coach_email)
+    .bind(client_id)
+    .execute(&mut *tx)
+    .await;
 
-    for ex in &payload.exercises {
-        let resolved_id = match &ex.exercise_id {
-            Value::String(s) => {
-                if let Ok(u) = Uuid::parse_str(s) {
-                    let exists = sqlx::query_scalar::<_, bool>(
-                        "SELECT EXISTS(SELECT 1 FROM public.exercises WHERE id = $1)",
-                    )
-                    .bind(u)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .unwrap_or(false);
-
-                    if exists {
-                        u
-                    } else {
-                        first_db_exercise.unwrap_or_else(Uuid::new_v4)
-                    }
-                } else {
-                    let by_name = sqlx::query_scalar::<_, Uuid>(
-                        "SELECT id FROM public.exercises WHERE name ILIKE $1 LIMIT 1",
-                    )
-                    .bind(format!("%{}%", s))
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .unwrap_or(None);
-
-                    by_name.or(first_db_exercise).unwrap_or_else(Uuid::new_v4)
-                }
-            }
-            _ => first_db_exercise.unwrap_or_else(Uuid::new_v4),
-        };
-
-        let superset_group = normalize_superset_group(ex.superset_group.as_deref());
-        let rest_seconds = validate_rest_seconds(ex.rest_seconds)?;
-        let (target_duration_minutes, target_distance_km, target_intensity) =
-            validate_cardio_targets(
-                ex.target_duration_minutes,
-                ex.target_distance_km,
-                ex.target_intensity.as_deref(),
-            )?;
-
-        sqlx::query(
-            r#"
-            INSERT INTO public.planned_exercises (
-                weekly_plan_id, exercise_id, day_label, day_index, exercise_order,
-                target_sets, target_reps, target_weight_kg,
-                target_duration_minutes, target_distance_km, target_intensity,
-                coaching_notes, status, created_by, updated_by, superset_group, rest_seconds
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'active', $13, $13, $14, $15)
-            "#,
-        )
-        .bind(plan.id)
-        .bind(resolved_id)
-        .bind(&ex.day_label)
-        .bind(ex.day_index)
-        .bind(ex.exercise_order)
-        .bind(ex.target_sets)
-        .bind(&ex.target_reps)
-        .bind(ex.target_weight_kg)
-        .bind(target_duration_minutes)
-        .bind(target_distance_km)
-        .bind(&target_intensity)
-        .bind(&ex.coaching_notes)
-        .bind(&coach_email)
-        .bind(&superset_group)
-        .bind(rest_seconds)
-        .execute(&mut *tx)
-        .await?;
-    }
-
-    dissolve_singleton_supersets(&mut tx, plan.id).await?;
-
-    // Insert notification to client
+    // Notify client to review or activate the plan in Plan Builder
     if let Some(client_email) = &client_profile.email {
         let coach_name = sqlx::query_scalar::<_, Option<String>>(
             "SELECT display_name FROM public.user_profiles WHERE user_id = $1",
@@ -393,70 +367,36 @@ pub async fn create_or_update_client_plan(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| coach_email.split('@').next().unwrap_or(&coach_email).to_string());
 
-        let split_label = payload.split_type.replace('_', " ");
-        let (notif_type, notif_title, notif_message) = if is_replacement {
-            (
-                "plan_replaced",
-                format!("Plan Replaced by Coach {}", coach_name),
-                format!(
-                    "Coach {} replaced your workout plan with a new {} plan for week of {}.",
-                    coach_name,
-                    split_label,
-                    payload.week_start
-                ),
-            )
-        } else {
-            (
-                "plan_created",
-                format!("New Plan from Coach {}", coach_name),
-                format!(
-                    "Coach {} assigned a new {} weekly plan for you.",
-                    coach_name,
-                    split_label
-                ),
-            )
-        };
-
         let _ = sqlx::query(
             r#"
             INSERT INTO public.notifications (
                 recipient_email, sender_email, type, title, message, link_url, is_read, created_at
             )
-            VALUES ($1, $2, $3, $4, $5, '/dashboard', false, now())
+            VALUES ($1, $2, 'plan_shared', $3, $4, '/builder', false, now())
             "#,
         )
         .bind(client_email.trim().to_lowercase())
-        .bind(coach_email.trim().to_lowercase())
-        .bind(notif_type)
-        .bind(notif_title)
-        .bind(notif_message)
+        .bind(&coach_email)
+        .bind(format!("New Plan from Coach {}", coach_name))
+        .bind(format!(
+            "Coach {} sent you \"{}\". Open Plan Builder to preview or set it active.",
+            coach_name, name
+        ))
         .execute(&mut *tx)
         .await;
     }
 
+    let plan = fetch_saved_plan_by_id(&mut *tx, new_saved_id, client_id)
+        .await?
+        .ok_or_else(|| AppError::InternalError("Failed to fetch created client plan".to_string()))?;
+    let exercises = fetch_saved_plan_exercises(&mut *tx, plan.id).await?;
+
     tx.commit().await?;
 
-    // Fetch the created plan with full details
-    let exercises = sqlx::query_as::<_, PlannedExerciseWithDetails>(
-        r#"
-        SELECT pe.id, pe.weekly_plan_id, pe.exercise_id, pe.day_label, pe.day_index,
-               pe.exercise_order, pe.target_sets, pe.target_reps, pe.target_weight_kg,
-               pe.target_duration_minutes, pe.target_distance_km, pe.target_intensity,
-               pe.coaching_notes, pe.actual_log, pe.logged_at,
-               pe.status, pe.created_by, pe.updated_by,
-               pe.superset_group, pe.rest_seconds,
-               e.name AS exercise_name, e.exercise_type, e.muscle_group, e.youtube_url
-        FROM public.planned_exercises pe
-        JOIN public.exercises e ON e.id = pe.exercise_id
-        WHERE pe.weekly_plan_id = $1
-        ORDER BY pe.day_index ASC, pe.exercise_order ASC
-        "#,
-    )
-    .bind(plan.id)
-    .fetch_all(&state.db)
-    .await?;
-
-    Ok((StatusCode::CREATED, Json(WeeklyPlanWithExercises { plan, exercises })))
+    Ok((
+        StatusCode::CREATED,
+        Json(SavedPlanWithExercises { plan, exercises }),
+    ))
 }
 
 pub async fn add_client_planned_exercise(

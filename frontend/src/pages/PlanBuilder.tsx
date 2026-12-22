@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle,
-  BookmarkPlus,
   Calendar,
   Check,
   CheckCircle2,
@@ -22,6 +21,7 @@ import {
   type PlanEditorKind,
   type PlanEditorSubmitPayload,
 } from '../components/PlanEditorView'
+import { SharePlanModal } from '../components/SharePlanModal'
 import {
   builderDaysToCreatePayload,
   builderDaysToSavedPlanExercises,
@@ -33,7 +33,6 @@ import {
   planToBuilderDays,
   savedPlanToBuilderDays,
   SPLIT_TEMPLATES,
-  type BuilderDay,
 } from '../lib/planBuilder'
 import { MOCK_EXERCISES } from '../lib/mockData'
 import { useAuth } from '../hooks/useAuth'
@@ -56,19 +55,36 @@ interface EditorSession {
   initialSplitType: SplitType
   initialWeekStart: string
   initialSetActive: boolean
-  initialDays: BuilderDay[]
+  initialDays: ReturnType<typeof planToBuilderDays>
   client?: ClientLookupResponse | null
 }
 
 type DeleteTarget =
   | { type: 'saved_inactive'; savedPlan: SavedPlanSummary }
   | { type: 'active_saved'; savedPlan: SavedPlanSummary; activePlan: WeeklyPlanWithExercises }
-  | { type: 'active_unsaved'; activePlan: WeeklyPlanWithExercises }
+  | { type: 'active_legacy'; activePlan: WeeklyPlanWithExercises }
 
 function formatSplitTitle(splitType: string): string {
   return splitType
     .replace(/_/g, ' ')
     .replace(/\b\w/g, (ch) => ch.toUpperCase())
+}
+
+function getCreatorInfo(
+  createdBy: string | null | undefined,
+  createdByName: string | null | undefined,
+  currentUserEmail: string | null | undefined
+): { label: string; isOwn: boolean } {
+  const normalizedCreator = createdBy?.trim().toLowerCase()
+  const normalizedUser = currentUserEmail?.trim().toLowerCase()
+
+  if (!normalizedCreator || (normalizedUser && normalizedCreator === normalizedUser)) {
+    return { label: 'By You', isOwn: true }
+  }
+
+  const displayName =
+    createdByName?.trim() || createdBy!.trim().split('@')[0] || createdBy!.trim()
+  return { label: `From ${displayName}`, isOwn: false }
 }
 
 export function PlanBuilder() {
@@ -107,18 +123,15 @@ export function PlanBuilder() {
   const [bannerNotice, setBannerNotice] = useState<string | null>(null)
   const [errorBanner, setErrorBanner] = useState<string | null>(null)
 
-  // Lightweight Hub Modals
+  // Hub Modals
+  const [sharingPlan, setSharingPlan] = useState<SavedPlanSummary | null>(null)
+
   const [activatingPlan, setActivatingPlan] = useState<SavedPlanSummary | null>(null)
   const [activateWeekStart, setActivateWeekStart] = useState<string>(() => getMondayOfCurrentWeek())
   const [activating, setActivating] = useState(false)
 
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null)
   const [deleting, setDeleting] = useState(false)
-
-  const [showQuickSaveModal, setShowQuickSaveModal] = useState(false)
-  const [quickSaveName, setQuickSaveName] = useState('')
-  const [quickSaveDesc, setQuickSaveDesc] = useState('')
-  const [quickSaving, setQuickSaving] = useState(false)
 
   const [assigningPlan, setAssigningPlan] = useState<SavedPlanSummary | null>(null)
   const [assignClientId, setAssignClientId] = useState('')
@@ -186,7 +199,7 @@ export function PlanBuilder() {
       const { ownPlan, savedItems } = await fetchHubData()
       if (cancelled) return
 
-      // Deep-link: Coach editing or creating a Client's plan (/builder?clientId=...)
+      // Deep-link: Coach editing or sending a new plan to a Client (/builder?clientId=...)
       if (isCoach && urlClientId) {
         try {
           const client = await api.coach.getClient(urlClientId)
@@ -219,11 +232,11 @@ export function PlanBuilder() {
             setEditorSession({
               key: `coach-new-${client.client_id}-${Date.now()}`,
               kind: 'coach_create_client',
-              initialName: '',
+              initialName: formatSplitTitle(chosenSplit),
               initialDescription: null,
               initialSplitType: chosenSplit,
               initialWeekStart: getMondayOfCurrentWeek(),
-              initialSetActive: true,
+              initialSetActive: false,
               initialDays:
                 chosenSplit === 'custom'
                   ? []
@@ -243,7 +256,7 @@ export function PlanBuilder() {
         const hydrated = planToBuilderDays(ownPlan)
         setEditorSession({
           key: `personal-edit-${ownPlan.id}`,
-          kind: matchedSaved ? 'edit_active_saved' : 'edit_active_unsaved',
+          kind: 'edit_active_saved',
           savedPlanId: matchedSaved?.id ?? null,
           activePlanId: ownPlan.id,
           initialName: matchedSaved?.name || formatSplitTitle(ownPlan.split_type),
@@ -282,7 +295,7 @@ export function PlanBuilder() {
     }
   }, [isCoach, urlClientId, urlMode, urlRolledOver, fetchHubData, showNotice])
 
-  // Determine whether the active personal weekly plan matches one of the user's saved plans
+  // Match the active weekly plan to its saved_plans entry
   const activeLinkedSavedPlan = useMemo(() => {
     if (!personalPlan?.saved_plan_id) return null
     return savedPlans.find((sp) => sp.id === personalPlan.saved_plan_id) || null
@@ -329,6 +342,12 @@ export function PlanBuilder() {
 
   // Open Editor Flows
   const handleOpenCreatePersonal = () => {
+    if (!canCreateMoreSaved) {
+      setErrorBanner(
+        `Saved plan limit reached (${savedCount}/${savedLimit}). Delete an existing plan before creating a new one.`
+      )
+      return
+    }
     setErrorBanner(null)
     const defaultSplit: SplitType = 'push_pull_legs'
     setEditorSession({
@@ -349,7 +368,7 @@ export function PlanBuilder() {
     const hydrated = planToBuilderDays(personalPlan)
     setEditorSession({
       key: `edit-active-${personalPlan.id}-${Date.now()}`,
-      kind: activeLinkedSavedPlan ? 'edit_active_saved' : 'edit_active_unsaved',
+      kind: 'edit_active_saved',
       savedPlanId: activeLinkedSavedPlan?.id ?? null,
       activePlanId: personalPlan.id,
       initialName: activeLinkedSavedPlan?.name || formatSplitTitle(personalPlan.split_type),
@@ -397,14 +416,18 @@ export function PlanBuilder() {
     }
   }
 
-  // Editor Submit Handler (Unified for all 6 editor kinds)
+  // Unified Editor Submit Handler
   const handleEditorSubmit = async (payload: PlanEditorSubmitPayload) => {
     if (!editorSession) return
     setSaving(true)
     setErrorBanner(null)
 
     try {
-      if (editorSession.kind === 'coach_edit_client' && editorSession.client && editorSession.activePlanId) {
+      if (
+        editorSession.kind === 'coach_edit_client' &&
+        editorSession.client &&
+        editorSession.activePlanId
+      ) {
         await api.coach.updatePlan(editorSession.client.client_id, editorSession.activePlanId, {
           week_start: payload.weekStart,
           split_type: payload.splitType,
@@ -421,6 +444,8 @@ export function PlanBuilder() {
         await api.coach.createOrUpdatePlan(editorSession.client.client_id, {
           week_start: payload.weekStart,
           split_type: payload.splitType,
+          name: payload.name,
+          description: payload.description,
           exercises: builderDaysToCreatePayload(payload.days),
         })
         const nextUrl = editorSession.client.email
@@ -431,23 +456,19 @@ export function PlanBuilder() {
       }
 
       if (editorSession.kind === 'create_personal') {
-        let createdSavedId: string | null = null
-        if (canCreateMoreSaved) {
-          const created = await api.savedPlans.create({
-            name: payload.name,
-            description: payload.description,
-            split_type: payload.splitType,
-            exercises: builderDaysToSavedPlanExercises(payload.days),
-          })
-          createdSavedId = created.id
-          setSavedDetailsCache((prev) => ({ ...prev, [created.id]: created }))
-        }
+        const created = await api.savedPlans.create({
+          name: payload.name,
+          description: payload.description,
+          split_type: payload.splitType,
+          exercises: builderDaysToSavedPlanExercises(payload.days),
+        })
+        setSavedDetailsCache((prev) => ({ ...prev, [created.id]: created }))
 
         if (payload.setActive) {
           await api.plans.create({
             week_start: payload.weekStart,
             split_type: payload.splitType,
-            saved_plan_id: createdSavedId,
+            saved_plan_id: created.id,
             exercises: builderDaysToCreatePayload(payload.days),
           })
         }
@@ -457,10 +478,8 @@ export function PlanBuilder() {
         setSearchParams({}, { replace: true })
         showNotice(
           payload.setActive
-            ? createdSavedId
-              ? `Saved "${payload.name}" and activated for week of ${payload.weekStart}!`
-              : `Activated plan for week of ${payload.weekStart} (Not Saved — collection limit reached).`
-            : `Saved "${payload.name}" to your plans!`
+            ? `Saved "${created.name}" and activated for week of ${payload.weekStart}!`
+            : `Saved "${created.name}" to your plans!`
         )
         return
       }
@@ -494,68 +513,60 @@ export function PlanBuilder() {
         return
       }
 
-      if (
-        editorSession.kind === 'edit_active_saved' &&
-        editorSession.activePlanId &&
-        editorSession.savedPlanId
-      ) {
-        // Sync both: log-preserving PUT on active weekly plan + PUT on saved plan template
-        const [_, updatedSaved] = await Promise.all([
-          api.plans.update(editorSession.activePlanId, {
-            week_start: payload.weekStart,
-            split_type: payload.splitType,
-            saved_plan_id: editorSession.savedPlanId,
-            exercises: builderDaysToUpdatePayload(payload.days),
-          }),
-          api.savedPlans.update(editorSession.savedPlanId, {
-            name: payload.name,
-            description: payload.description,
-            split_type: payload.splitType,
-            exercises: builderDaysToSavedPlanExercises(payload.days),
-          }),
-        ])
-        setSavedDetailsCache((prev) => ({ ...prev, [updatedSaved.id]: updatedSaved }))
-        await fetchHubData()
-        setEditorSession(null)
-        setSearchParams({}, { replace: true })
-        showNotice(`Saved changes to "${updatedSaved.name}" (active week & saved plan synced).`)
-        return
-      }
-
-      if (editorSession.kind === 'edit_active_unsaved' && editorSession.activePlanId) {
-        let linkedSavedId: string | undefined = undefined
-        if (payload.saveCopyToLibrary) {
+      if (editorSession.kind === 'edit_active_saved' && editorSession.activePlanId) {
+        if (editorSession.savedPlanId) {
+          // Sync both: log-preserving PUT on active weekly plan + PUT on saved plan template
+          const [_, updatedSaved] = await Promise.all([
+            api.plans.update(editorSession.activePlanId, {
+              week_start: payload.weekStart,
+              split_type: payload.splitType,
+              saved_plan_id: editorSession.savedPlanId,
+              exercises: builderDaysToUpdatePayload(payload.days),
+            }),
+            api.savedPlans.update(editorSession.savedPlanId, {
+              name: payload.name,
+              description: payload.description,
+              split_type: payload.splitType,
+              exercises: builderDaysToSavedPlanExercises(payload.days),
+            }),
+          ])
+          setSavedDetailsCache((prev) => ({ ...prev, [updatedSaved.id]: updatedSaved }))
+          showNotice(`Saved changes to "${updatedSaved.name}" (active week & saved plan synced).`)
+        } else {
+          // Fallback if a legacy active plan hasn't been backfilled yet
           const created = await api.savedPlans.create({
             name: payload.name,
             description: payload.description,
             split_type: payload.splitType,
             exercises: builderDaysToSavedPlanExercises(payload.days),
           })
-          linkedSavedId = created.id
+          await api.plans.update(editorSession.activePlanId, {
+            week_start: payload.weekStart,
+            split_type: payload.splitType,
+            saved_plan_id: created.id,
+            exercises: builderDaysToUpdatePayload(payload.days),
+          })
           setSavedDetailsCache((prev) => ({ ...prev, [created.id]: created }))
+          showNotice(`Saved changes to "${created.name}".`)
         }
-
-        await api.plans.update(editorSession.activePlanId, {
-          week_start: payload.weekStart,
-          split_type: payload.splitType,
-          ...(linkedSavedId ? { saved_plan_id: linkedSavedId } : {}),
-          exercises: builderDaysToUpdatePayload(payload.days),
-        })
 
         await fetchHubData()
         setEditorSession(null)
         setSearchParams({}, { replace: true })
-        showNotice(
-          linkedSavedId
-            ? `Updated active plan and saved "${payload.name}" to your collection!`
-            : 'Saved changes to your active plan!'
-        )
       }
     } catch (err: any) {
       setErrorBanner(err?.message || 'Failed to save plan.')
     } finally {
       setSaving(false)
     }
+  }
+
+  // Share Plan Handler
+  const handleShareSavedPlan = async (planId: string, recipientEmail: string) => {
+    const resp = await api.savedPlans.share(planId, { recipient_email: recipientEmail })
+    showNotice(
+      `Shared "${resp.plan_name}" with ${resp.recipient_name || resp.recipient_email}!`
+    )
   }
 
   // Roll Over Active Plan (Personal or Client)
@@ -565,7 +576,7 @@ export function PlanBuilder() {
     try {
       const rolled = await api.plans.rollover()
       setPersonalPlan(rolled)
-      if (editorSession && (editorSession.kind === 'edit_active_saved' || editorSession.kind === 'edit_active_unsaved')) {
+      if (editorSession && editorSession.kind === 'edit_active_saved') {
         const hydrated = planToBuilderDays(rolled)
         setEditorSession({
           ...editorSession,
@@ -631,8 +642,8 @@ export function PlanBuilder() {
     }
   }
 
-  // Hub Action: Delete Plan (with strong Active plan safeguards)
-  const handleConfirmDelete = async (mode: 'saved_only' | 'active_only' | 'both') => {
+  // Hub Action: Delete Plan
+  const handleConfirmDelete = async () => {
     if (!deleteTarget) return
     setDeleting(true)
     setErrorBanner(null)
@@ -645,30 +656,18 @@ export function PlanBuilder() {
           return next
         })
         showNotice(`Deleted "${deleteTarget.savedPlan.name}".`)
-      } else if (deleteTarget.type === 'active_unsaved') {
+      } else if (deleteTarget.type === 'active_legacy') {
         await api.plans.delete(deleteTarget.activePlan.id)
         showNotice('Deleted active weekly plan.')
       } else if (deleteTarget.type === 'active_saved') {
-        if (mode === 'saved_only') {
-          await api.savedPlans.delete(deleteTarget.savedPlan.id)
-          setSavedDetailsCache((prev) => {
-            const next = { ...prev }
-            delete next[deleteTarget.savedPlan.id]
-            return next
-          })
-          showNotice(
-            `Removed "${deleteTarget.savedPlan.name}" from saved plans. Your active week remains intact as Not Saved.`
-          )
-        } else {
-          await api.savedPlans.delete(deleteTarget.savedPlan.id)
-          await api.plans.delete(deleteTarget.activePlan.id)
-          setSavedDetailsCache((prev) => {
-            const next = { ...prev }
-            delete next[deleteTarget.savedPlan.id]
-            return next
-          })
-          showNotice(`Deleted "${deleteTarget.savedPlan.name}" and its active week.`)
-        }
+        await api.savedPlans.delete(deleteTarget.savedPlan.id)
+        await api.plans.delete(deleteTarget.activePlan.id)
+        setSavedDetailsCache((prev) => {
+          const next = { ...prev }
+          delete next[deleteTarget.savedPlan.id]
+          return next
+        })
+        showNotice(`Deleted "${deleteTarget.savedPlan.name}" and its active week.`)
       }
       await fetchHubData()
       setDeleteTarget(null)
@@ -679,46 +678,7 @@ export function PlanBuilder() {
     }
   }
 
-  // Hub Action: Quick Save a "Not Saved" Active Plan into Collection
-  const handleOpenQuickSave = () => {
-    if (!personalPlan) return
-    setQuickSaveName(formatSplitTitle(personalPlan.split_type))
-    setQuickSaveDesc('')
-    setShowQuickSaveModal(true)
-  }
-
-  const handleSubmitQuickSave = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!personalPlan || !quickSaveName.trim()) return
-    setQuickSaving(true)
-    setErrorBanner(null)
-    try {
-      const days = planToBuilderDays(personalPlan)
-      const created = await api.savedPlans.create({
-        name: quickSaveName.trim(),
-        description: quickSaveDesc.trim() || null,
-        split_type: normalizeSplitType(personalPlan.split_type),
-        exercises: builderDaysToSavedPlanExercises(days),
-      })
-      // Link active plan to newly created saved plan without wiping workout logs
-      await api.plans.update(personalPlan.id, {
-        week_start: personalPlan.week_start,
-        split_type: personalPlan.split_type,
-        saved_plan_id: created.id,
-        exercises: builderDaysToUpdatePayload(days),
-      })
-      setSavedDetailsCache((prev) => ({ ...prev, [created.id]: created }))
-      await fetchHubData()
-      setShowQuickSaveModal(false)
-      showNotice(`Saved "${created.name}" to your collection!`)
-    } catch (err: any) {
-      setErrorBanner(err?.message || 'Failed to save plan to your collection.')
-    } finally {
-      setQuickSaving(false)
-    }
-  }
-
-  // Coach Hub Action: Assign Saved Plan to a Client
+  // Coach Hub Action: Assign Saved Plan to a Client (delivers to client's Saved Plans)
   const handleStartAssignToClient = async (client: ClientLookupResponse) => {
     if (!assigningPlan) return
     const full = await ensureSavedPlanDetails(assigningPlan.id)
@@ -735,7 +695,7 @@ export function PlanBuilder() {
       initialDescription: full.description,
       initialSplitType: normalizeSplitType(full.split_type),
       initialWeekStart: getMondayOfCurrentWeek(),
-      initialSetActive: true,
+      initialSetActive: false,
       initialDays:
         hydrated.length > 0 ? hydrated : [{ dayIndex: 1, dayLabel: 'Day 1', exercises: [] }],
       client,
@@ -756,10 +716,6 @@ export function PlanBuilder() {
     } finally {
       setAssignSearching(false)
     }
-  }
-
-  const handleShareClick = (planTitle: string) => {
-    showNotice(`Sharing "${planTitle}" is coming soon!`)
   }
 
   if (loading) {
@@ -822,13 +778,13 @@ export function PlanBuilder() {
       ? 'bg-amber-500'
       : 'bg-emerald-500'
 
-  const activeAssignedBy =
-    personalPlan &&
-    !activeLinkedSavedPlan &&
-    personalPlan.created_by &&
-    personalPlan.created_by !== user?.email
-      ? personalPlan.created_by
-      : null
+  const activeCreator = activeLinkedSavedPlan
+    ? getCreatorInfo(
+        activeLinkedSavedPlan.created_by,
+        activeLinkedSavedPlan.created_by_name,
+        user?.email
+      )
+    : getCreatorInfo(personalPlan?.created_by, null, user?.email)
 
   return (
     <div className="max-w-4xl mx-auto space-y-6 pb-20">
@@ -840,8 +796,8 @@ export function PlanBuilder() {
             Plan Builder
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-            Manage your active weekly training plan and reusable saved plans. Click any plan to
-            preview its schedule.
+            Manage your active weekly training plan and saved collection. Click any plan to preview
+            its days and exercises.
           </p>
         </div>
 
@@ -871,7 +827,13 @@ export function PlanBuilder() {
           <button
             type="button"
             onClick={handleOpenCreatePersonal}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs sm:text-sm shadow-md shadow-emerald-600/20 transition-all flex-shrink-0"
+            disabled={!canCreateMoreSaved}
+            title={
+              canCreateMoreSaved
+                ? 'Create a new workout plan'
+                : `Saved plan limit reached (${savedCount}/${savedLimit}) — delete an existing plan first`
+            }
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-xs sm:text-sm shadow-md shadow-emerald-600/20 transition-all flex-shrink-0"
           >
             <Plus className="w-4 h-4 stroke-[3]" />
             Create Plan
@@ -906,8 +868,7 @@ export function PlanBuilder() {
             </h2>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
               Create your first training routine from scratch or a split template. You can keep up
-              to <strong>{savedLimit}</strong> saved plans in your collection and set 1 plan as
-              Active for the week.
+              to <strong>{savedLimit}</strong> saved plans and set 1 plan as Active for the week.
             </p>
           </div>
           <button
@@ -928,24 +889,27 @@ export function PlanBuilder() {
               description={activeLinkedSavedPlan?.description ?? null}
               splitType={personalPlan.split_type}
               isActive={true}
-              isNotSaved={!activeLinkedSavedPlan}
               effectiveDate={personalPlan.week_start}
               planStatus={personalPlan.status}
-              assignedBy={activeAssignedBy}
+              createdByLabel={activeCreator.label}
+              isOwnPlan={activeCreator.isOwn}
               dayCount={activeDays.length}
               exerciseCount={personalPlan.exercises.length}
               loggedCount={activeProgress.logged}
               isExpanded={Boolean(expandedKeys[`active-${personalPlan.id}`])}
               days={activeDays}
               isCoach={isCoach}
-              canSaveMore={canCreateMoreSaved}
               rollingOver={rollingOver}
               onToggleExpand={() => handleToggleExpand(`active-${personalPlan.id}`)}
-              onShare={() =>
-                handleShareClick(
-                  activeLinkedSavedPlan?.name || formatSplitTitle(personalPlan.split_type)
-                )
-              }
+              onShare={() => {
+                if (activeLinkedSavedPlan) {
+                  setSharingPlan(activeLinkedSavedPlan)
+                } else {
+                  setErrorBanner(
+                    'Click Edit and Save Changes once to sync this legacy plan before sharing.'
+                  )
+                }
+              }}
               onEdit={handleOpenEditActive}
               onDelete={() =>
                 setDeleteTarget(
@@ -955,10 +919,9 @@ export function PlanBuilder() {
                         savedPlan: activeLinkedSavedPlan,
                         activePlan: personalPlan,
                       }
-                    : { type: 'active_unsaved', activePlan: personalPlan }
+                    : { type: 'active_legacy', activePlan: personalPlan }
                 )
               }
-              onQuickSave={!activeLinkedSavedPlan ? handleOpenQuickSave : undefined}
               onRollover={handleRolloverPersonal}
               onAssignToClient={
                 isCoach && activeLinkedSavedPlan
@@ -977,6 +940,8 @@ export function PlanBuilder() {
           {inactiveSavedPlans.map((sp) => {
             const detail = savedDetailsCache[sp.id]
             const key = `saved-${sp.id}`
+            const creator = getCreatorInfo(sp.created_by, sp.created_by_name, user?.email)
+
             return (
               <PlanListCard
                 key={sp.id}
@@ -984,7 +949,8 @@ export function PlanBuilder() {
                 description={sp.description}
                 splitType={sp.split_type}
                 isActive={false}
-                isNotSaved={false}
+                createdByLabel={creator.label}
+                isOwnPlan={creator.isOwn}
                 dayCount={sp.day_count}
                 exerciseCount={sp.exercise_count}
                 updatedAt={sp.updated_at}
@@ -993,7 +959,7 @@ export function PlanBuilder() {
                 days={detail ? savedPlanToBuilderDays(detail) : null}
                 isCoach={isCoach}
                 onToggleExpand={() => handleToggleExpand(key, sp.id)}
-                onShare={() => handleShareClick(sp.name)}
+                onShare={() => setSharingPlan(sp)}
                 onEdit={() => handleOpenEditSaved(sp)}
                 onDelete={() => setDeleteTarget({ type: 'saved_inactive', savedPlan: sp })}
                 onSetActive={() => {
@@ -1016,7 +982,16 @@ export function PlanBuilder() {
         </div>
       )}
 
-      {/* Modal 1: Set Saved Plan as Active (with Effective Date & Active Plan Caution) */}
+      {/* Modal 1: Share Plan by Email (or Coach Roster) */}
+      <SharePlanModal
+        plan={sharingPlan}
+        isCoach={isCoach}
+        coachClients={coachClients}
+        onClose={() => setSharingPlan(null)}
+        onShare={handleShareSavedPlan}
+      />
+
+      {/* Modal 2: Set Saved Plan as Active (with Effective Date & Active Plan Caution) */}
       {activatingPlan && (
         <div
           role="dialog"
@@ -1069,14 +1044,13 @@ export function PlanBuilder() {
               <div className="p-3.5 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 text-xs text-slate-700 dark:text-slate-300 space-y-1.5">
                 <p className="font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
                   <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                  Caution: Active Plan Replacement
+                  Caution: Active Plan Switch
                 </p>
                 <p>
                   You currently have an active plan (Effective: {personalPlan.week_start}).
-                  Activating this plan will replace your active routine for{' '}
-                  <strong>{activateWeekStart}</strong>.
-                  {!activeLinkedSavedPlan &&
-                    ' Your current active plan is Not Saved — save a copy first if you want to keep it.'}
+                  Activating this plan for <strong>{activateWeekStart}</strong> will switch your
+                  active schedule (and replace logs if targeting the same week). Your previous saved
+                  plan remains safely in your list.
                 </p>
               </div>
             )}
@@ -1104,7 +1078,7 @@ export function PlanBuilder() {
         </div>
       )}
 
-      {/* Modal 2: Delete Confirmation (with strong Active Plan protection) */}
+      {/* Modal 3: Delete Confirmation */}
       {deleteTarget && (
         <div
           role="dialog"
@@ -1130,10 +1104,8 @@ export function PlanBuilder() {
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                   {deleteTarget.type === 'saved_inactive'
-                    ? 'This removes the plan from your saved collection. Your active weekly plan will not be affected.'
-                    : deleteTarget.type === 'active_saved'
-                    ? `This plan is currently Active for week of ${deleteTarget.activePlan.week_start}. Choose whether to remove only the saved copy or delete both.`
-                    : `This removes your active plan for week of ${deleteTarget.activePlan.week_start} along with its logged workouts for that week.`}
+                    ? 'This permanently removes this plan from your saved collection.'
+                    : `This plan is currently Active for week of ${deleteTarget.activePlan.week_start}. Deleting it removes both the saved plan and this active training week.`}
                 </p>
               </div>
             </div>
@@ -1142,148 +1114,33 @@ export function PlanBuilder() {
               <div className="p-3.5 rounded-2xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/70 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
                 <span>
-                  Deleting an active weekly plan permanently removes any workout logs recorded for
-                  that week.
+                  Any workout logs recorded on this active week will also be permanently deleted.
                 </span>
               </div>
             )}
 
-            <div className="flex flex-col gap-2 pt-1">
-              {deleteTarget.type === 'active_saved' ? (
-                <>
-                  <button
-                    type="button"
-                    disabled={deleting}
-                    onClick={() => handleConfirmDelete('saved_only')}
-                    className="w-full px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-white text-xs font-bold transition-colors"
-                  >
-                    {deleting
-                      ? 'Removing...'
-                      : 'Remove from Saved Only (Keep Active Week & Logs)'}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={deleting}
-                    onClick={() => handleConfirmDelete('both')}
-                    className="w-full px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold shadow-xs transition-colors"
-                  >
-                    {deleting ? 'Deleting...' : 'Delete Saved Plan & Active Week'}
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  disabled={deleting}
-                  onClick={() =>
-                    handleConfirmDelete(
-                      deleteTarget.type === 'saved_inactive' ? 'saved_only' : 'active_only'
-                    )
-                  }
-                  className="w-full px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold shadow-xs transition-colors"
-                >
-                  {deleting ? 'Deleting...' : 'Yes, Delete Plan'}
-                </button>
-              )}
-
+            <div className="flex items-center justify-end gap-2.5 pt-1">
               <button
                 type="button"
                 disabled={deleting}
                 onClick={() => setDeleteTarget(null)}
-                className="w-full px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
               >
                 Cancel
               </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Modal 3: Quick Save "Not Saved" Active Plan into Collection */}
-      {showQuickSaveModal && personalPlan && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          onClick={() => !quickSaving && setShowQuickSaveModal(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 backdrop-blur-xs animate-in fade-in duration-150"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-start gap-3">
-                <div className="p-2.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
-                  <BookmarkPlus className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
-                    Save to My Plans
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Saves a reusable copy ({savedCount}/{savedLimit} used) and keeps your workout
-                    logs intact.
-                  </p>
-                </div>
-              </div>
               <button
                 type="button"
-                disabled={quickSaving}
-                onClick={() => setShowQuickSaveModal(false)}
-                className="p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 rounded-xl"
+                disabled={deleting}
+                onClick={handleConfirmDelete}
+                className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-bold shadow-xs transition-colors"
               >
-                <X className="w-4 h-4" />
+                {deleting
+                  ? 'Deleting...'
+                  : deleteTarget.type === 'saved_inactive'
+                  ? 'Yes, Delete Plan'
+                  : 'Yes, Delete Active Plan'}
               </button>
             </div>
-
-            <form onSubmit={handleSubmitQuickSave} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
-                  Plan Name *
-                </label>
-                <input
-                  type="text"
-                  required
-                  maxLength={120}
-                  value={quickSaveName}
-                  onChange={(e) => setQuickSaveName(e.target.value)}
-                  placeholder="e.g. Coach PPL — My Version"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-semibold text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 mb-1.5">
-                  Notes (Optional)
-                </label>
-                <input
-                  type="text"
-                  maxLength={500}
-                  value={quickSaveDesc}
-                  onChange={(e) => setQuickSaveDesc(e.target.value)}
-                  placeholder="Optional description..."
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white focus:border-emerald-500 outline-none"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-                <button
-                  type="button"
-                  disabled={quickSaving}
-                  onClick={() => setShowQuickSaveModal(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={quickSaving || !canCreateMoreSaved}
-                  className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-bold shadow-md shadow-emerald-600/20"
-                >
-                  <Check className="w-4 h-4" />
-                  {quickSaving ? 'Saving...' : 'Save Plan'}
-                </button>
-              </div>
-            </form>
           </div>
         </div>
       )}
@@ -1307,11 +1164,11 @@ export function PlanBuilder() {
                 </div>
                 <div>
                   <h3 className="text-lg font-extrabold text-slate-900 dark:text-white">
-                    Assign to Client
+                    Customize &amp; Send to Client
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Pre-load &ldquo;{assigningPlan.name}&rdquo; for a client to customize &amp;
-                    assign.
+                    Pre-load &ldquo;{assigningPlan.name}&rdquo; to tailor and send to a client&apos;s
+                    Saved Plans.
                   </p>
                 </div>
               </div>
@@ -1357,7 +1214,10 @@ export function PlanBuilder() {
               </div>
             )}
 
-            <form onSubmit={handleAssignLookupByEmail} className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <form
+              onSubmit={handleAssignLookupByEmail}
+              className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800"
+            >
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 Or Lookup Client by Email
               </label>

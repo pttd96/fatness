@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowUpDown,
-  BookmarkPlus,
   Calendar,
   Check,
   ChevronDown,
@@ -18,6 +17,7 @@ import {
   Layers,
   Link2,
   Plus,
+  Send,
   Trash2,
   Unlink,
   Users,
@@ -73,7 +73,6 @@ export type PlanEditorKind =
   | 'create_personal'
   | 'edit_saved'
   | 'edit_active_saved'
-  | 'edit_active_unsaved'
   | 'coach_edit_client'
   | 'coach_create_client'
 
@@ -83,7 +82,6 @@ export interface PlanEditorSubmitPayload {
   splitType: SplitType
   weekStart: string
   setActive: boolean
-  saveCopyToLibrary: boolean
   days: BuilderDay[]
 }
 
@@ -141,23 +139,19 @@ export function PlanEditorView({
   onLoadSavedTemplateForClient,
 }: PlanEditorViewProps) {
   const isClientMode = kind === 'coach_edit_client' || kind === 'coach_create_client'
-  const isEditingWeeklyLogs =
-    kind === 'edit_active_saved' ||
-    kind === 'edit_active_unsaved' ||
-    kind === 'coach_edit_client'
+  const isEditingWeeklyLogs = kind === 'edit_active_saved' || kind === 'coach_edit_client'
   const canApplySplitTemplates = kind === 'create_personal' || kind === 'coach_create_client'
   const showNameFields =
-    kind === 'create_personal' || kind === 'edit_saved' || kind === 'edit_active_saved'
+    kind === 'create_personal' ||
+    kind === 'edit_saved' ||
+    kind === 'edit_active_saved' ||
+    kind === 'coach_create_client'
 
   const [name, setName] = useState(initialName)
   const [description, setDescription] = useState(initialDescription || '')
   const [splitType, setSplitType] = useState<SplitType>(initialSplitType)
   const [weekStart, setWeekStart] = useState(initialWeekStart || getMondayOfCurrentWeek())
   const [setActive, setSetActive] = useState(initialSetActive)
-  const [saveCopyToLibrary, setSaveCopyToLibrary] = useState(false)
-  const [copyName, setCopyName] = useState(
-    `${initialSplitType.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())}`
-  )
   const [days, setDays] = useState<BuilderDay[]>(initialDays)
   const [localError, setLocalError] = useState<string | null>(null)
   const [loadingTemplateId, setLoadingTemplateId] = useState<string | null>(null)
@@ -225,6 +219,7 @@ export function PlanEditorView({
     try {
       const loaded = await onLoadSavedTemplateForClient(planId)
       if (loaded) {
+        setName(loaded.name)
         setSplitType(normalizeSplitType(loaded.splitType))
         setDays(loaded.days)
         setFocusedDayIndex(null)
@@ -539,18 +534,16 @@ export function PlanEditorView({
 
   // Submit & Active-Plan Replacement Guard
   const buildSubmitPayload = (): PlanEditorSubmitPayload => ({
-    name: kind === 'edit_active_unsaved' ? copyName.trim() : name.trim(),
+    name: name.trim(),
     description: description.trim() || null,
     splitType,
     weekStart,
     setActive,
-    saveCopyToLibrary,
     days,
   })
 
   const needsReplaceConfirmation = () => {
     if (!existingActivePlan || existingActivePlan.status !== 'active') return false
-    if (kind === 'coach_create_client') return true
     if ((kind === 'create_personal' || kind === 'edit_saved') && setActive) return true
     return false
   }
@@ -565,13 +558,9 @@ export function PlanEditorView({
       setLocalError('Please give this plan a name.')
       return
     }
-    if (kind === 'edit_active_unsaved' && saveCopyToLibrary && !copyName.trim()) {
-      setLocalError('Please enter a name to save this plan into your collection.')
-      return
-    }
-    if (kind === 'create_personal' && !canCreateMoreSavedPlans && !setActive) {
+    if (kind === 'create_personal' && !canCreateMoreSavedPlans) {
       setLocalError(
-        `Saved plan limit reached (${savedCount}/${savedLimit}). Delete an existing plan or enable "Set as Active Plan" instead.`
+        `Saved plan limit reached (${savedCount}/${savedLimit}). Delete an existing plan before creating a new one.`
       )
       return
     }
@@ -586,22 +575,21 @@ export function PlanEditorView({
 
   const editorTitle = () => {
     if (kind === 'coach_edit_client') {
-      return `Edit Plan · ${client?.display_name || client?.email || 'Client'}`
+      return `Edit Active Plan · ${client?.display_name || client?.email || 'Client'}`
     }
     if (kind === 'coach_create_client') {
-      return `New Plan · ${client?.display_name || client?.email || 'Client'}`
+      return `Send Plan · ${client?.display_name || client?.email || 'Client'}`
     }
     if (kind === 'create_personal') return 'Create New Plan'
-    if (kind === 'edit_active_saved') return `Edit Active Plan`
-    if (kind === 'edit_active_unsaved') return 'Edit Active Plan (Not Saved)'
+    if (kind === 'edit_active_saved') return 'Edit Active Plan'
     return 'Edit Saved Plan'
   }
 
   const submitLabel = () => {
     if (saving) {
-      return kind === 'coach_create_client' ? 'Assigning...' : 'Saving...'
+      return kind === 'coach_create_client' ? 'Sending...' : 'Saving...'
     }
-    if (kind === 'coach_create_client') return 'Assign Plan'
+    if (kind === 'coach_create_client') return 'Send Plan to Client'
     if (kind === 'coach_edit_client') return 'Save Changes'
     if (kind === 'create_personal') return setActive ? 'Save & Activate' : 'Save Plan'
     if (kind === 'edit_saved') return setActive ? 'Save & Activate' : 'Save Changes'
@@ -661,7 +649,11 @@ export function PlanEditorView({
             disabled={saving}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs shadow-md shadow-emerald-600/20 transition-all"
           >
-            <Check className="w-3.5 h-3.5 stroke-[3]" />
+            {kind === 'coach_create_client' ? (
+              <Send className="w-3.5 h-3.5" />
+            ) : (
+              <Check className="w-3.5 h-3.5 stroke-[3]" />
+            )}
             {submitLabel()}
           </button>
         </div>
@@ -757,7 +749,7 @@ export function PlanEditorView({
               </label>
             )}
 
-            {(setActive || isEditingWeeklyLogs || isClientMode) && (
+            {(setActive || isEditingWeeklyLogs) && kind !== 'coach_create_client' && (
               <div>
                 <label className="block text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5 flex items-center gap-1.5">
                   <Calendar className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
@@ -779,38 +771,12 @@ export function PlanEditorView({
               </p>
             )}
 
-            {kind === 'edit_active_unsaved' && (
-              <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 space-y-2.5">
-                <label className="flex items-start gap-2.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    disabled={!canCreateMoreSavedPlans}
-                    checked={saveCopyToLibrary}
-                    onChange={(e) => setSaveCopyToLibrary(e.target.checked)}
-                    className="mt-0.5 w-4 h-4 accent-emerald-600 rounded"
-                  />
-                  <div className="text-xs">
-                    <span className="font-bold text-slate-900 dark:text-white inline-flex items-center gap-1">
-                      <BookmarkPlus className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                      Also save into My Plans ({savedCount}/{savedLimit})
-                    </span>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {canCreateMoreSavedPlans
-                        ? 'Saves a reusable copy and removes the "Not Saved" label.'
-                        : 'Saved plan limit reached — delete an older plan to save this one.'}
-                    </p>
-                  </div>
-                </label>
-                {saveCopyToLibrary && (
-                  <input
-                    type="text"
-                    maxLength={120}
-                    value={copyName}
-                    onChange={(e) => setCopyName(e.target.value)}
-                    placeholder="Plan name for your collection..."
-                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-xs font-semibold text-slate-900 dark:text-white outline-none focus:border-emerald-500"
-                  />
-                )}
+            {kind === 'coach_create_client' && (
+              <div className="p-3 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/70 text-xs text-indigo-800 dark:text-indigo-200 leading-relaxed">
+                This plan will be sent to{' '}
+                <strong>{client?.display_name || client?.email || 'this client'}</strong>&apos;s{' '}
+                <strong>Saved Plans</strong> without disrupting their current active week. They can
+                preview it and click <strong>Set Active</strong> whenever they&apos;re ready.
               </div>
             )}
           </div>

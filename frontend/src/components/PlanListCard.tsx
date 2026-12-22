@@ -1,6 +1,5 @@
 import {
   Activity,
-  BookmarkPlus,
   Calendar,
   CheckCircle2,
   ChevronDown,
@@ -13,6 +12,7 @@ import {
   Loader2,
   Share2,
   Trash2,
+  User,
   Users,
   Zap,
 } from 'lucide-react'
@@ -24,10 +24,10 @@ export interface PlanListCardProps {
   description?: string | null
   splitType: string
   isActive: boolean
-  isNotSaved: boolean
   effectiveDate?: string | null
   planStatus?: 'generated' | 'active' | 'completed'
-  assignedBy?: string | null
+  createdByLabel?: string | null
+  isOwnPlan?: boolean
   dayCount: number
   exerciseCount: number
   loggedCount?: number
@@ -36,14 +36,12 @@ export interface PlanListCardProps {
   loadingDetails?: boolean
   days?: BuilderDay[] | null
   isCoach?: boolean
-  canSaveMore?: boolean
   rollingOver?: boolean
   onToggleExpand: () => void
   onShare: () => void
   onEdit: () => void
   onDelete: () => void
   onSetActive?: () => void
-  onQuickSave?: () => void
   onRollover?: () => void
   onAssignToClient?: () => void
 }
@@ -70,10 +68,10 @@ export function PlanListCard({
   description,
   splitType,
   isActive,
-  isNotSaved,
   effectiveDate,
   planStatus,
-  assignedBy,
+  createdByLabel,
+  isOwnPlan = true,
   dayCount,
   exerciseCount,
   loggedCount,
@@ -82,14 +80,12 @@ export function PlanListCard({
   loadingDetails = false,
   days,
   isCoach = false,
-  canSaveMore = true,
   rollingOver = false,
   onToggleExpand,
   onShare,
   onEdit,
   onDelete,
   onSetActive,
-  onQuickSave,
   onRollover,
   onAssignToClient,
 }: PlanListCardProps) {
@@ -145,12 +141,16 @@ export function PlanListCard({
                 </span>
               )}
 
-              {isNotSaved && (
+              {createdByLabel && (
                 <span
-                  title="This plan is not saved in your personal collection yet"
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800"
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                    isOwnPlan
+                      ? 'bg-slate-100/90 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-700'
+                      : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+                  }`}
                 >
-                  Not Saved
+                  <User className="w-2.5 h-2.5" />
+                  {createdByLabel}
                 </span>
               )}
 
@@ -181,12 +181,6 @@ export function PlanListCard({
                 </span>
               )}
 
-              {assignedBy && (
-                <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
-                  Shared by {assignedBy}
-                </span>
-              )}
-
               {!effectiveDate && formattedUpdated && (
                 <span className="text-[11px] text-slate-400 dark:text-slate-500">
                   Updated {formattedUpdated}
@@ -213,29 +207,12 @@ export function PlanListCard({
             </button>
           )}
 
-          {isNotSaved && onQuickSave && (
-            <button
-              type="button"
-              onClick={onQuickSave}
-              disabled={!canSaveMore}
-              title={
-                canSaveMore
-                  ? 'Save a copy of this plan to your collection'
-                  : 'Saved plan limit reached — delete an existing saved plan first'
-              }
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold bg-amber-50 dark:bg-amber-950/50 hover:bg-amber-600 disabled:opacity-45 text-amber-800 dark:text-amber-300 hover:text-white border border-amber-200 dark:border-amber-800 hover:border-amber-600 transition-all mr-1"
-            >
-              <BookmarkPlus className="w-3.5 h-3.5" />
-              <span>Save</span>
-            </button>
-          )}
-
           <button
             type="button"
             onClick={onShare}
-            title="Share plan (coming soon)"
+            title={`Share ${title}`}
             aria-label={`Share ${title}`}
-            className="p-2 rounded-xl text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors"
+            className="p-2 rounded-xl text-slate-500 dark:text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors"
           >
             <Share2 className="w-4 h-4" />
           </button>
@@ -413,7 +390,7 @@ export function PlanListCard({
               </button>
             )}
 
-            {isCoach && !isNotSaved && onAssignToClient && (
+            {isCoach && onAssignToClient && (
               <button
                 type="button"
                 onClick={onAssignToClient}

@@ -15,6 +15,8 @@ import type {
   SavedPlanListResponse,
   SavedPlanWithExercises,
   SavePlanRequest,
+  ShareSavedPlanRequest,
+  ShareSavedPlanResponse,
   UpdatePlanRequest,
   UpdatePlannedExerciseTargets,
   UserProfile,
@@ -222,6 +224,11 @@ export const api = {
       apiFetch<void>(`/saved-plans/${id}`, {
         method: 'DELETE',
       }),
+    share: (id: string, data: ShareSavedPlanRequest) =>
+      apiFetch<ShareSavedPlanResponse>(`/saved-plans/${id}/share`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
   },
 
   logs: {
@@ -273,7 +280,7 @@ export const api = {
         `/coach/clients/lookup?email=${encodeURIComponent(email)}`
       ),
     createOrUpdatePlan: (clientId: string, plan: CreatePlanRequest) =>
-      apiFetch<WeeklyPlanWithExercises>(`/coach/clients/${clientId}/plan`, {
+      apiFetch<SavedPlanWithExercises>(`/coach/clients/${clientId}/plan`, {
         method: 'POST',
         body: JSON.stringify(plan),
       }),

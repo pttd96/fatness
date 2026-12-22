@@ -13,8 +13,8 @@ use crate::{
     models::saved_plan::{
         saved_plan_limit_for_role, SavePlanExerciseInput, SavePlanRequest, SavedPlan,
         SavedPlanExerciseWithDetails, SavedPlanListResponse, SavedPlanSummary,
-        SavedPlanWithExercises, MAX_SAVED_PLAN_DESCRIPTION_LEN, MAX_SAVED_PLAN_EXERCISES,
-        MAX_SAVED_PLAN_NAME_LEN,
+        SavedPlanWithExercises, ShareSavedPlanRequest, ShareSavedPlanResponse,
+        MAX_SAVED_PLAN_DESCRIPTION_LEN, MAX_SAVED_PLAN_EXERCISES, MAX_SAVED_PLAN_NAME_LEN,
     },
     AppState,
 };
@@ -27,7 +27,7 @@ const VALID_SPLIT_TYPES: &[&str] = &[
     "custom",
 ];
 
-fn validate_save_plan_payload(
+pub(crate) fn validate_save_plan_payload(
     payload: &SavePlanRequest,
 ) -> Result<(String, Option<String>, String), AppError> {
     let trimmed_name = payload.name.trim();
@@ -78,7 +78,28 @@ fn validate_save_plan_payload(
         "custom".to_string()
     };
 
-    Ok((trimmed_name.to_string(), cleaned_description, normalized_split))
+    Ok((
+        trimmed_name.to_string(),
+        cleaned_description,
+        normalized_split,
+    ))
+}
+
+fn normalize_share_recipient_email(raw: &str, sender_email: Option<&str>) -> Result<String, AppError> {
+    let trimmed = raw.trim().to_lowercase();
+    if trimmed.is_empty() || !trimmed.contains('@') {
+        return Err(AppError::BadRequest(
+            "Please enter a valid recipient email address".to_string(),
+        ));
+    }
+    if let Some(sender) = sender_email {
+        if sender.trim().eq_ignore_ascii_case(&trimmed) {
+            return Err(AppError::BadRequest(
+                "You already own this plan. Choose another user's email to share.".to_string(),
+            ));
+        }
+    }
+    Ok(trimmed)
 }
 
 async fn fetch_user_role(
@@ -94,6 +115,45 @@ async fn fetch_user_role(
     .unwrap_or_else(|| "CLIENT".to_string());
 
     Ok(role)
+}
+
+/// Acquires a per-user advisory lock inside the active transaction and enforces
+/// the owner's role-based saved plan quota (5 for CLIENT, 20 for COACH).
+pub(crate) async fn enforce_saved_plan_quota_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    target_user_id: Uuid,
+    recipient_display_label: Option<&str>,
+) -> Result<(i64, i64), AppError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
+        .bind(target_user_id.to_string())
+        .execute(&mut **tx)
+        .await?;
+
+    let role = fetch_user_role(&mut **tx, target_user_id).await?;
+    let limit = saved_plan_limit_for_role(&role);
+
+    let current_count = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*)::bigint FROM public.saved_plans WHERE user_id = $1",
+    )
+    .bind(target_user_id)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    if current_count >= limit {
+        let message = match recipient_display_label {
+            Some(label) => format!(
+                "{}'s saved plan collection is full ({}/{}). Ask them to delete an older plan first.",
+                label, current_count, limit
+            ),
+            None => format!(
+                "Saved plan limit reached ({}/{}). Update an existing saved plan or delete one to create a new copy.",
+                current_count, limit
+            ),
+        };
+        return Err(AppError::BadRequest(message));
+    }
+
+    Ok((current_count, limit))
 }
 
 async fn resolve_exercise_id(
@@ -135,7 +195,7 @@ async fn resolve_exercise_id(
     })
 }
 
-async fn insert_saved_plan_exercises(
+pub(crate) async fn insert_saved_plan_exercises(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     saved_plan_id: Uuid,
     exercises: &[SavePlanExerciseInput],
@@ -234,7 +294,38 @@ async fn insert_saved_plan_exercises(
     Ok(())
 }
 
-async fn fetch_saved_plan_exercises(
+pub(crate) async fn fetch_saved_plan_by_id(
+    executor: impl sqlx::Executor<'_, Database = sqlx::Postgres>,
+    saved_plan_id: Uuid,
+    owner_user_id: Uuid,
+) -> Result<Option<SavedPlan>, AppError> {
+    let plan = sqlx::query_as::<_, SavedPlan>(
+        r#"
+        SELECT sp.id, sp.user_id, sp.name, sp.description, sp.split_type, sp.visibility,
+               sp.share_slug, sp.forked_from_id, sp.created_by,
+               CASE
+                 WHEN sp.created_by IS NULL THEN NULL
+                 ELSE COALESCE(NULLIF(TRIM(p.display_name), ''), SPLIT_PART(sp.created_by, '@', 1))
+               END AS created_by_name,
+               sp.metadata, sp.created_at, sp.updated_at
+        FROM public.saved_plans sp
+        LEFT JOIN (
+            SELECT LOWER(email) AS email, MAX(display_name) AS display_name
+            FROM public.user_profiles
+            GROUP BY LOWER(email)
+        ) p ON p.email = LOWER(sp.created_by)
+        WHERE sp.id = $1 AND sp.user_id = $2
+        "#,
+    )
+    .bind(saved_plan_id)
+    .bind(owner_user_id)
+    .fetch_optional(executor)
+    .await?;
+
+    Ok(plan)
+}
+
+pub(crate) async fn fetch_saved_plan_exercises(
     executor: impl sqlx::Executor<'_, Database = sqlx::Postgres>,
     saved_plan_id: Uuid,
 ) -> Result<Vec<SavedPlanExerciseWithDetails>, AppError> {
@@ -268,14 +359,23 @@ pub async fn list_saved_plans(
     let items = sqlx::query_as::<_, SavedPlanSummary>(
         r#"
         SELECT sp.id, sp.name, sp.description, sp.split_type, sp.visibility,
-               sp.share_slug, sp.forked_from_id,
+               sp.share_slug, sp.forked_from_id, sp.created_by,
+               CASE
+                 WHEN sp.created_by IS NULL THEN NULL
+                 ELSE COALESCE(NULLIF(TRIM(p.display_name), ''), SPLIT_PART(sp.created_by, '@', 1))
+               END AS created_by_name,
                COUNT(DISTINCT spe.day_index)::bigint AS day_count,
                COUNT(spe.id)::bigint AS exercise_count,
                sp.created_at, sp.updated_at
         FROM public.saved_plans sp
         LEFT JOIN public.saved_plan_exercises spe ON spe.saved_plan_id = sp.id
+        LEFT JOIN (
+            SELECT LOWER(email) AS email, MAX(display_name) AS display_name
+            FROM public.user_profiles
+            GROUP BY LOWER(email)
+        ) p ON p.email = LOWER(sp.created_by)
         WHERE sp.user_id = $1
-        GROUP BY sp.id
+        GROUP BY sp.id, p.display_name
         ORDER BY sp.updated_at DESC, sp.created_at DESC
         "#,
     )
@@ -296,19 +396,9 @@ pub async fn get_saved_plan(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<SavedPlanWithExercises>, AppError> {
-    let plan = sqlx::query_as::<_, SavedPlan>(
-        r#"
-        SELECT id, user_id, name, description, split_type, visibility,
-               share_slug, forked_from_id, metadata, created_at, updated_at
-        FROM public.saved_plans
-        WHERE id = $1 AND user_id = $2
-        "#,
-    )
-    .bind(id)
-    .bind(auth_user.user_id)
-    .fetch_optional(&state.db)
-    .await?
-    .ok_or_else(|| AppError::NotFound(format!("Saved plan {} not found", id)))?;
+    let plan = fetch_saved_plan_by_id(&state.db, id, auth_user.user_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("Saved plan {} not found", id)))?;
 
     let exercises = fetch_saved_plan_exercises(&state.db, plan.id).await?;
     Ok(Json(SavedPlanWithExercises { plan, exercises }))
@@ -321,51 +411,39 @@ pub async fn create_saved_plan(
 ) -> Result<(StatusCode, Json<SavedPlanWithExercises>), AppError> {
     let (name, description, split_type) = validate_save_plan_payload(&payload)?;
     let metadata = payload.metadata.unwrap_or_else(|| serde_json::json!({}));
+    let creator_email = auth_user
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
 
     let mut tx = state.db.begin().await?;
 
-    // Serialize concurrent saves per user so quota cannot be bypassed by parallel requests
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1)::bigint)")
-        .bind(auth_user.user_id.to_string())
-        .execute(&mut *tx)
-        .await?;
+    enforce_saved_plan_quota_in_tx(&mut tx, auth_user.user_id, None).await?;
 
-    let role = fetch_user_role(&mut *tx, auth_user.user_id).await?;
-    let limit = saved_plan_limit_for_role(&role);
-
-    let current_count = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*)::bigint FROM public.saved_plans WHERE user_id = $1",
-    )
-    .bind(auth_user.user_id)
-    .fetch_one(&mut *tx)
-    .await?;
-
-    if current_count >= limit {
-        return Err(AppError::BadRequest(format!(
-            "Saved plan limit reached ({}/{}). Update an existing saved plan or delete one to create a new copy.",
-            current_count, limit
-        )));
-    }
-
-    let plan = sqlx::query_as::<_, SavedPlan>(
+    let new_id = sqlx::query_scalar::<_, Uuid>(
         r#"
         INSERT INTO public.saved_plans (
-            user_id, name, description, split_type, visibility, metadata, created_at, updated_at
+            user_id, name, description, split_type, visibility, created_by, metadata, created_at, updated_at
         )
-        VALUES ($1, $2, $3, $4, 'private', $5, now(), now())
-        RETURNING id, user_id, name, description, split_type, visibility,
-                  share_slug, forked_from_id, metadata, created_at, updated_at
+        VALUES ($1, $2, $3, $4, 'private', $5, $6, now(), now())
+        RETURNING id
         "#,
     )
     .bind(auth_user.user_id)
     .bind(name)
     .bind(description)
     .bind(split_type)
+    .bind(creator_email)
     .bind(metadata)
     .fetch_one(&mut *tx)
     .await?;
 
-    insert_saved_plan_exercises(&mut tx, plan.id, &payload.exercises).await?;
+    insert_saved_plan_exercises(&mut tx, new_id, &payload.exercises).await?;
+    let plan = fetch_saved_plan_by_id(&mut *tx, new_id, auth_user.user_id)
+        .await?
+        .ok_or_else(|| AppError::InternalError("Failed to fetch created saved plan".to_string()))?;
     let exercises = fetch_saved_plan_exercises(&mut *tx, plan.id).await?;
 
     tx.commit().await?;
@@ -386,7 +464,7 @@ pub async fn update_saved_plan(
 
     let mut tx = state.db.begin().await?;
 
-    let plan = sqlx::query_as::<_, SavedPlan>(
+    let updated_id = sqlx::query_scalar::<_, Uuid>(
         r#"
         UPDATE public.saved_plans
         SET name = $3,
@@ -395,8 +473,7 @@ pub async fn update_saved_plan(
             metadata = COALESCE($6, metadata),
             updated_at = now()
         WHERE id = $1 AND user_id = $2
-        RETURNING id, user_id, name, description, split_type, visibility,
-                  share_slug, forked_from_id, metadata, created_at, updated_at
+        RETURNING id
         "#,
     )
     .bind(id)
@@ -410,11 +487,14 @@ pub async fn update_saved_plan(
     .ok_or_else(|| AppError::NotFound(format!("Saved plan {} not found", id)))?;
 
     sqlx::query("DELETE FROM public.saved_plan_exercises WHERE saved_plan_id = $1")
-        .bind(plan.id)
+        .bind(updated_id)
         .execute(&mut *tx)
         .await?;
 
-    insert_saved_plan_exercises(&mut tx, plan.id, &payload.exercises).await?;
+    insert_saved_plan_exercises(&mut tx, updated_id, &payload.exercises).await?;
+    let plan = fetch_saved_plan_by_id(&mut *tx, updated_id, auth_user.user_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("Saved plan {} not found", id)))?;
     let exercises = fetch_saved_plan_exercises(&mut *tx, plan.id).await?;
 
     tx.commit().await?;
@@ -440,11 +520,177 @@ pub async fn delete_saved_plan(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(sqlx::FromRow)]
+struct RecipientRow {
+    user_id: Uuid,
+    email: Option<String>,
+    display_name: Option<String>,
+}
+
+pub async fn share_saved_plan(
+    auth_user: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(payload): Json<ShareSavedPlanRequest>,
+) -> Result<(StatusCode, Json<ShareSavedPlanResponse>), AppError> {
+    let recipient_email =
+        normalize_share_recipient_email(&payload.recipient_email, auth_user.email.as_deref())?;
+
+    let sender_email = auth_user
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+        .unwrap_or_else(|| "user".to_string());
+
+    // 1. Verify sender owns the source saved plan
+    let source = fetch_saved_plan_by_id(&state.db, id, auth_user.user_id)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("Saved plan {} not found", id)))?;
+
+    // 2. Look up recipient by email
+    let recipient = sqlx::query_as::<_, RecipientRow>(
+        r#"
+        SELECT user_id, email, display_name
+        FROM public.user_profiles
+        WHERE LOWER(email) = $1
+        LIMIT 1
+        "#,
+    )
+    .bind(&recipient_email)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| {
+        AppError::NotFound(format!("No user found with email '{}'", recipient_email))
+    })?;
+
+    if recipient.user_id == auth_user.user_id {
+        return Err(AppError::BadRequest(
+            "You already own this plan. Choose another user's email to share.".to_string(),
+        ));
+    }
+
+    let recipient_label = recipient
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&recipient_email)
+        .to_string();
+
+    let mut tx = state.db.begin().await?;
+
+    // 3. Enforce recipient's strict saved plan quota (5 for CLIENT, 20 for COACH)
+    enforce_saved_plan_quota_in_tx(&mut tx, recipient.user_id, Some(&recipient_label)).await?;
+
+    // 4. Clone plan into recipient's saved_plans with created_by = sender_email
+    let shared_plan_id = sqlx::query_scalar::<_, Uuid>(
+        r#"
+        INSERT INTO public.saved_plans (
+            user_id, name, description, split_type, visibility, forked_from_id, created_by, metadata, created_at, updated_at
+        )
+        VALUES ($1, $2, $3, $4, 'private', $5, $6, $7, now(), now())
+        RETURNING id
+        "#,
+    )
+    .bind(recipient.user_id)
+    .bind(&source.name)
+    .bind(&source.description)
+    .bind(&source.split_type)
+    .bind(source.id)
+    .bind(&sender_email)
+    .bind(&source.metadata)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    // 5. Copy all exercises into the recipient's cloned saved plan
+    sqlx::query(
+        r#"
+        INSERT INTO public.saved_plan_exercises (
+            saved_plan_id, exercise_id, day_label, day_index, exercise_order,
+            target_sets, target_reps, target_weight_kg,
+            target_duration_minutes, target_distance_km, target_intensity,
+            coaching_notes, superset_group, rest_seconds
+        )
+        SELECT
+            $1, exercise_id, day_label, day_index, exercise_order,
+            target_sets, target_reps, target_weight_kg,
+            target_duration_minutes, target_distance_km, target_intensity,
+            coaching_notes, superset_group, rest_seconds
+        FROM public.saved_plan_exercises
+        WHERE saved_plan_id = $2
+        ORDER BY day_index ASC, exercise_order ASC
+        "#,
+    )
+    .bind(shared_plan_id)
+    .bind(source.id)
+    .execute(&mut *tx)
+    .await?;
+
+    // 6. Send notification to recipient linking directly to /builder
+    let sender_name = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT display_name FROM public.user_profiles WHERE user_id = $1",
+    )
+    .bind(auth_user.user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .ok()
+    .flatten()
+    .flatten()
+    .filter(|s| !s.trim().is_empty())
+    .unwrap_or_else(|| {
+        sender_email
+            .split('@')
+            .next()
+            .unwrap_or(&sender_email)
+            .to_string()
+    });
+
+    let notif_recipient_email = recipient
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+        .unwrap_or_else(|| recipient_email.clone());
+
+    let _ = sqlx::query(
+        r#"
+        INSERT INTO public.notifications (
+            recipient_email, sender_email, type, title, message, link_url, is_read, created_at
+        )
+        VALUES ($1, $2, 'plan_shared', $3, $4, '/builder', false, now())
+        "#,
+    )
+    .bind(&notif_recipient_email)
+    .bind(&sender_email)
+    .bind(format!("Plan Shared by {}", sender_name))
+    .bind(format!(
+        "{} shared \"{}\" with you. Open Plan Builder to preview or set it active.",
+        sender_name, source.name
+    ))
+    .execute(&mut *tx)
+    .await;
+
+    tx.commit().await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(ShareSavedPlanResponse {
+            shared_plan_id,
+            recipient_email: notif_recipient_email,
+            recipient_name: recipient.display_name,
+            plan_name: source.name,
+        }),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
-    use super::validate_save_plan_payload;
+    use super::{normalize_share_recipient_email, validate_save_plan_payload};
     use crate::models::saved_plan::{
         SavePlanExerciseInput, SavePlanRequest, MAX_SAVED_PLAN_NAME_LEN,
     };
@@ -482,7 +728,6 @@ mod tests {
         assert_eq!(desc.as_deref(), Some("Strength focus"));
         assert_eq!(split, "upper_lower");
 
-        // Unknown split normalizes cleanly to custom
         let custom_req = SavePlanRequest {
             name: "Hybrid".to_string(),
             description: Some("   ".to_string()),
@@ -523,5 +768,19 @@ mod tests {
             metadata: None,
         };
         assert!(validate_save_plan_payload(&no_exercises).is_err());
+    }
+
+    #[test]
+    fn validates_share_recipient_email_and_blocks_self_share() {
+        assert_eq!(
+            normalize_share_recipient_email("  Friend@Example.COM ", Some("me@example.com"))
+                .unwrap(),
+            "friend@example.com"
+        );
+        assert!(normalize_share_recipient_email("", Some("me@example.com")).is_err());
+        assert!(normalize_share_recipient_email("not-an-email", Some("me@example.com")).is_err());
+        assert!(
+            normalize_share_recipient_email("ME@example.com", Some("me@example.com")).is_err()
+        );
     }
 }
