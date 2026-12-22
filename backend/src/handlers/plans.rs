@@ -104,10 +104,24 @@ pub async fn get_current_plan(
 
     let plan = sqlx::query_as::<_, WeeklyPlan>(
         r#"
-        SELECT id, user_id, week_start, split_type, llm_prompt_used, llm_raw_response, status, created_by, updated_by, saved_plan_id, created_at
-        FROM public.weekly_plans
-        WHERE user_id = $1 AND (week_start = $2 OR status = 'active')
-        ORDER BY (status = 'active') DESC, week_start DESC
+        SELECT w.id, w.user_id, w.week_start, w.split_type, w.llm_prompt_used, w.llm_raw_response,
+               w.status, w.created_by, w.updated_by, w.saved_plan_id, w.created_at
+        FROM public.weekly_plans w
+        WHERE w.user_id = $1
+          AND (
+            w.status = 'active'
+            OR (
+              w.week_start = $2
+              AND w.status = 'completed'
+              AND EXISTS (
+                SELECT 1
+                FROM public.planned_exercises pe
+                WHERE pe.weekly_plan_id = w.id
+                  AND pe.status = 'completed'
+              )
+            )
+          )
+        ORDER BY (w.status = 'active') DESC, w.week_start DESC
         LIMIT 1
         "#,
     )

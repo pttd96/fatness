@@ -3,6 +3,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
+use chrono::{Datelike, Duration, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -507,15 +508,47 @@ pub async fn delete_saved_plan(
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, AppError> {
-    let result = sqlx::query("DELETE FROM public.saved_plans WHERE id = $1 AND user_id = $2")
-        .bind(id)
-        .bind(auth_user.user_id)
-        .execute(&state.db)
-        .await?;
+    let today = Utc::now().date_naive();
+    let days_from_monday = today.weekday().num_days_from_monday();
+    let this_monday = today - Duration::days(days_from_monday as i64);
 
-    if result.rows_affected() == 0 {
+    let mut tx = state.db.begin().await?;
+
+    // Verify ownership first so we never mutate weekly_plans for an unowned/missing id
+    let exists = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM public.saved_plans WHERE id = $1 AND user_id = $2)",
+    )
+    .bind(id)
+    .bind(auth_user.user_id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    if !exists {
         return Err(AppError::NotFound(format!("Saved plan {} not found", id)));
     }
+
+    // Atomically delete any linked active or current/upcoming weekly plan so Dashboard clears cleanly
+    sqlx::query(
+        r#"
+        DELETE FROM public.weekly_plans
+        WHERE user_id = $1
+          AND saved_plan_id = $2
+          AND (status = 'active' OR week_start >= $3)
+        "#,
+    )
+    .bind(auth_user.user_id)
+    .bind(id)
+    .bind(this_monday)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query("DELETE FROM public.saved_plans WHERE id = $1 AND user_id = $2")
+        .bind(id)
+        .bind(auth_user.user_id)
+        .execute(&mut *tx)
+        .await?;
+
+    tx.commit().await?;
 
     Ok(StatusCode::NO_CONTENT)
 }

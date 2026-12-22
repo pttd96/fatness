@@ -346,10 +346,11 @@ export function Workout() {
         </div>
         <div className="space-y-2">
           <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            No Active Workout Plan
+            No Active Plan For You
           </h2>
           <p className="text-slate-600 dark:text-slate-400 text-sm max-w-md mx-auto leading-relaxed">
-            You don't have an active training split to log exercises for. Create a plan first to start logging your sets and weights.
+            You don&apos;t have an active training plan yet. Go to Plan Builder to create or
+            activate a plan, or link a Coach in Profile Settings.
           </p>
         </div>
         <div>

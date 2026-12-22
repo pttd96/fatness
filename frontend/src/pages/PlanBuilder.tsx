@@ -660,14 +660,14 @@ export function PlanBuilder() {
         await api.plans.delete(deleteTarget.activePlan.id)
         showNotice('Deleted active weekly plan.')
       } else if (deleteTarget.type === 'active_saved') {
+        // Backend atomically removes both the saved plan and its linked active/current weekly plan
         await api.savedPlans.delete(deleteTarget.savedPlan.id)
-        await api.plans.delete(deleteTarget.activePlan.id)
         setSavedDetailsCache((prev) => {
           const next = { ...prev }
           delete next[deleteTarget.savedPlan.id]
           return next
         })
-        showNotice(`Deleted "${deleteTarget.savedPlan.name}" and its active week.`)
+        showNotice(`Deleted "${deleteTarget.savedPlan.name}" and cleared your active week.`)
       }
       await fetchHubData()
       setDeleteTarget(null)
@@ -882,6 +882,17 @@ export function PlanBuilder() {
         </div>
       ) : (
         <div className="space-y-3">
+          {!personalPlan && inactiveSavedPlans.length > 0 && (
+            <div className="p-3.5 rounded-2xl bg-slate-100/80 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-600 dark:text-slate-300 flex items-center gap-2.5">
+              <Zap className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
+              <span>
+                No active plan selected for this week — your Dashboard is empty until you click{' '}
+                <strong className="text-slate-900 dark:text-white">Set Active</strong> on one of
+                your plans below.
+              </span>
+            </div>
+          )}
+
           {/* 1. Pinned Active Weekly Plan (1 max per user) */}
           {personalPlan && (
             <PlanListCard

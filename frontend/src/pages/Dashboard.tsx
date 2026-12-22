@@ -14,7 +14,9 @@ import {
   Link2,
   Play,
   Plus,
+  Settings,
   Sparkles,
+  UserPlus,
 } from 'lucide-react'
 import { api } from '../lib/api'
 import { SupersetConnector } from '../components/SupersetConnector'
@@ -27,11 +29,16 @@ import {
 } from '../lib/calorieCalculator'
 import { computePlanProgress } from '../lib/planBuilder'
 import { useAuth } from '../hooks/useAuth'
-import type { PlannedExerciseWithDetails, WeeklyPlanWithExercises } from '../types'
+import type {
+  PlannedExerciseWithDetails,
+  SavedPlanSummary,
+  WeeklyPlanWithExercises,
+} from '../types'
 
 export function Dashboard() {
   const { userProfile } = useAuth()
   const [plan, setPlan] = useState<WeeklyPlanWithExercises | null>(null)
+  const [savedPlans, setSavedPlans] = useState<SavedPlanSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -41,11 +48,16 @@ export function Dashboard() {
     async function loadData() {
       try {
         setLoading(true)
-        try {
-          const data = await api.plans.getCurrent()
-          if (!cancelled) setPlan(data || null)
-        } catch {
-          if (!cancelled) setPlan(null)
+        const [currentResult, savedResult] = await Promise.allSettled([
+          api.plans.getCurrent(),
+          api.savedPlans.list(),
+        ])
+
+        if (!cancelled) {
+          setPlan(currentResult.status === 'fulfilled' ? currentResult.value || null : null)
+          setSavedPlans(
+            savedResult.status === 'fulfilled' ? savedResult.value?.items || [] : []
+          )
         }
       } catch (err: any) {
         if (!cancelled) setError(err.message || 'Failed to load plan')
@@ -70,6 +82,8 @@ export function Dashboard() {
   }
 
   if (!plan) {
+    const hasSavedPlans = savedPlans.length > 0
+
     return (
       <div className="space-y-8 pb-16">
         <div className="relative overflow-hidden rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-xs p-8 sm:p-12 text-center transition-colors">
@@ -83,14 +97,64 @@ export function Dashboard() {
                 <Sparkles className="w-3.5 h-3.5 text-emerald-500" /> Welcome to Fatness
               </span>
               <h2 className="text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-                No Active Workout Plan
+                No Active Plan For You
               </h2>
               <p className="text-slate-600 dark:text-slate-400 text-sm sm:text-base leading-relaxed">
-                You don&apos;t have an active training routine yet. Create your own custom routine with our Plan Builder or choose from proven templates like Push-Pull-Legs, Upper-Lower, and Bro Split.
+                {hasSavedPlans ? (
+                  <>
+                    You don&apos;t have an active plan for this week yet, but you have{' '}
+                    <strong className="text-slate-900 dark:text-white">
+                      {savedPlans.length} saved {savedPlans.length === 1 ? 'plan' : 'plans'}
+                    </strong>{' '}
+                    ready in Plan Builder. Pick one to set active, create your own routine, or add
+                    a Coach in your profile settings.
+                  </>
+                ) : (
+                  <>
+                    You don&apos;t have an active workout plan yet. Head to{' '}
+                    <strong className="text-slate-900 dark:text-white">Plan Builder</strong> to
+                    create your own routine, or add a{' '}
+                    <strong className="text-slate-900 dark:text-white">Coach</strong> in your{' '}
+                    <strong className="text-slate-900 dark:text-white">Profile Settings</strong> so
+                    they can send plans to your account.
+                  </>
+                )}
               </p>
             </div>
 
-            {userProfile?.coach_by && (
+            {/* Available Saved Plans Preview (when user deleted active plan or received shared/coach plans) */}
+            {hasSavedPlans && (
+              <div className="p-4 rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/25 border border-emerald-200/80 dark:border-emerald-800/60 text-left space-y-2.5">
+                <p className="text-xs font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+                  Ready in Your Plan Builder
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {savedPlans.slice(0, 3).map((sp) => (
+                    <Link
+                      key={sp.id}
+                      to="/builder"
+                      className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200/80 dark:border-emerald-800/70 hover:border-emerald-400 dark:hover:border-emerald-600 text-xs font-bold text-slate-800 dark:text-slate-200 shadow-2xs transition-colors"
+                    >
+                      <span className="truncate max-w-[160px]">{sp.name}</span>
+                      <span className="font-mono text-[10px] text-slate-400 dark:text-slate-500">
+                        {sp.day_count}d · {sp.exercise_count} ex
+                      </span>
+                    </Link>
+                  ))}
+                  {savedPlans.length > 3 && (
+                    <Link
+                      to="/builder"
+                      className="inline-flex items-center px-2.5 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                    >
+                      +{savedPlans.length - 3} more
+                    </Link>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Coach Guidance Card */}
+            {userProfile?.coach_by ? (
               <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-left flex items-start gap-3 text-xs sm:text-sm">
                 <div className="w-2 h-2 rounded-full bg-emerald-500 mt-1.5 flex-shrink-0" />
                 <div>
@@ -101,25 +165,57 @@ export function Dashboard() {
                     {userProfile.coach_by}
                   </span>
                   <p className="text-slate-500 dark:text-slate-400 text-xs mt-0.5">
-                    Your coach can design and assign weekly training routines directly to your account.
+                    Any plans your coach sends will appear in Plan Builder for you to review and set
+                    active.
                   </p>
                 </div>
+              </div>
+            ) : (
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-left flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm">
+                <div className="flex items-start gap-3">
+                  <UserPlus className="w-4 h-4 text-emerald-600 dark:text-emerald-400 mt-0.5 flex-shrink-0" />
+                  <div>
+                    <span className="font-bold text-slate-800 dark:text-slate-200">
+                      Working with a Coach?
+                    </span>
+                    <p className="text-slate-500 dark:text-slate-400 text-xs mt-0.5">
+                      Add your coach&apos;s email in Profile Settings so they can build and share
+                      plans with you.
+                    </p>
+                  </div>
+                </div>
+                <Link
+                  to="/settings"
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 font-bold text-xs border border-slate-200 dark:border-slate-700 transition-colors flex-shrink-0"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  Profile Settings
+                </Link>
               </div>
             )}
 
             <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
               <Link
-                to="/builder?mode=new"
+                to={hasSavedPlans ? '/builder' : '/builder?mode=new'}
                 className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition-all"
               >
-                <Plus className="w-4 h-4 stroke-[3]" />
-                Build Your Workout Plan
+                {hasSavedPlans ? (
+                  <>
+                    <Layers className="w-4 h-4" />
+                    Open Plan Builder
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-4 h-4 stroke-[3]" />
+                    Create Your First Plan
+                  </>
+                )}
               </Link>
               <Link
                 to="/exercises"
                 className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-semibold text-sm border border-slate-200 dark:border-slate-700 transition-all"
               >
-                <Layers className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <Dumbbell className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                 Movement Library
               </Link>
             </div>
@@ -128,6 +224,10 @@ export function Dashboard() {
       </div>
     )
   }
+
+  const activeSavedPlan = plan.saved_plan_id
+    ? savedPlans.find((sp) => sp.id === plan.saved_plan_id) || null
+    : null
 
   // Group exercises by day_index & day_label
   const daysMap = new Map<number, { label: string; exercises: PlannedExerciseWithDetails[] }>()
@@ -166,7 +266,7 @@ export function Dashboard() {
                 : 'Current Week'}
             </div>
             <h1 className="text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              Weekly Training Split
+              {activeSavedPlan?.name || 'Weekly Training Split'}
             </h1>
             <p className="text-slate-600 dark:text-slate-400 text-sm sm:text-base max-w-xl">
               Split style:{' '}
@@ -187,11 +287,11 @@ export function Dashboard() {
               Edit Plan
             </Link>
             <Link
-              to="/builder?mode=new"
+              to="/builder"
               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-semibold text-sm transition-all border border-slate-200 dark:border-slate-700"
             >
               <Layers className="w-4 h-4 text-slate-500 dark:text-slate-400" />
-              New Split
+              Manage Plans
             </Link>
           </div>
         </div>
