@@ -163,7 +163,7 @@ export function Login() {
                 'Processing...'
               ) : isRegister ? (
                 <>
-                  Register & Get Started <ArrowRight className="w-4 h-4" />
+                  Create Account <ArrowRight className="w-4 h-4" />
                 </>
               ) : (
                 <>

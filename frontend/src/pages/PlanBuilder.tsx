@@ -722,7 +722,7 @@ export function PlanBuilder() {
     return (
       <div className="max-w-4xl mx-auto py-24 flex items-center justify-center text-slate-500 dark:text-slate-400">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-emerald-600 mr-3" />
-        Loading Plan Builder...
+        Loading plans...
       </div>
     )
   }
@@ -749,7 +749,7 @@ export function PlanBuilder() {
         canCreateMoreSavedPlans={canCreateMoreSaved}
         savedCount={savedCount}
         savedLimit={savedLimit}
-        backLabel={isClientEditor ? 'Back to Clients' : 'Back to My Plans'}
+        backLabel={isClientEditor ? 'Back to Clients' : 'Back to Plans'}
         saving={saving}
         rollingOver={rollingOver}
         errorBanner={errorBanner}
@@ -789,17 +789,11 @@ export function PlanBuilder() {
   return (
     <div className="max-w-4xl mx-auto space-y-6 pb-20">
       {/* Header */}
-      <div className="border-b border-slate-200 dark:border-slate-800 pb-5 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div className="space-y-1.5">
-          <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight flex items-center gap-2.5">
-            <Layers className="w-7 h-7 text-emerald-600 dark:text-emerald-400" />
-            Plan Builder
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-            Manage your active weekly training plan and saved collection. Click any plan to preview
-            its days and exercises.
-          </p>
-        </div>
+      <div className="border-b border-slate-200 dark:border-slate-800 pb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight flex items-center gap-2.5">
+          <Layers className="w-7 h-7 text-emerald-600 dark:text-emerald-400" />
+          Plans
+        </h1>
 
         <div className="flex items-center gap-3 flex-wrap sm:flex-nowrap">
           {/* Quota Meter Pill */}
@@ -867,8 +861,7 @@ export function PlanBuilder() {
               No workout plans yet
             </h2>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-              Create your first training routine from scratch or a split template. You can keep up
-              to <strong>{savedLimit}</strong> saved plans and set 1 plan as Active for the week.
+              Create a plan from scratch or start with a split template.
             </p>
           </div>
           <button
@@ -886,9 +879,9 @@ export function PlanBuilder() {
             <div className="p-3.5 rounded-2xl bg-slate-100/80 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-600 dark:text-slate-300 flex items-center gap-2.5">
               <Zap className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
               <span>
-                No active plan selected for this week — your Dashboard is empty until you click{' '}
-                <strong className="text-slate-900 dark:text-white">Set Active</strong> on one of
-                your plans below.
+                No active plan this week. Click{' '}
+                <strong className="text-slate-900 dark:text-white">Set Active</strong> on a plan
+                below to show it on your Dashboard.
               </span>
             </div>
           )}

@@ -353,7 +353,7 @@ pub async fn create_or_update_client_plan(
     .execute(&mut *tx)
     .await;
 
-    // Notify client to review or activate the plan in Plan Builder
+    // Notify client to review or activate the plan in Plans
     if let Some(client_email) = &client_profile.email {
         let coach_name = sqlx::query_scalar::<_, Option<String>>(
             "SELECT display_name FROM public.user_profiles WHERE user_id = $1",
@@ -379,7 +379,7 @@ pub async fn create_or_update_client_plan(
         .bind(&coach_email)
         .bind(format!("New Plan from Coach {}", coach_name))
         .bind(format!(
-            "Coach {} sent you \"{}\". Open Plan Builder to preview or set it active.",
+            "Coach {} sent you \"{}\". Open Plans to preview or set it active.",
             coach_name, name
         ))
         .execute(&mut *tx)

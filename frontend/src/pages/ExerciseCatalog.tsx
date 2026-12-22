@@ -14,7 +14,6 @@ import {
   Youtube,
   Dumbbell,
   Check,
-  Shield,
 } from 'lucide-react'
 import { api } from '../lib/api'
 import { MOCK_EXERCISES } from '../lib/mockData'
@@ -209,23 +208,11 @@ export function ExerciseCatalog() {
   return (
     <div className="space-y-6 pb-20 max-w-6xl mx-auto">
       {/* Header */}
-      <div className="border-b border-slate-200 dark:border-slate-800 pb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight flex items-center gap-3">
-            <BookOpen className="w-8 h-8 text-emerald-600 dark:text-emerald-400" />
-            Exercise Catalog & Library
-          </h1>
-          <p className="text-slate-600 dark:text-slate-400 text-sm mt-1">
-            Explore movement mechanics, proper execution cues, and form video tutorials.
-          </p>
-        </div>
-
-        {!isCoach && (
-          <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 text-xs font-semibold border border-slate-200 dark:border-slate-700 self-start sm:self-auto">
-            <Shield className="w-3.5 h-3.5 text-slate-400" />
-            <span>Library (View-Only)</span>
-          </div>
-        )}
+      <div className="border-b border-slate-200 dark:border-slate-800 pb-5">
+        <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight flex items-center gap-2.5">
+          <BookOpen className="w-7 h-7 text-emerald-600 dark:text-emerald-400" />
+          Exercises
+        </h1>
       </div>
 
       {/* Controls Bar */}
@@ -341,49 +328,34 @@ export function ExerciseCatalog() {
                       )}
                     </div>
 
-                    {/* Actions: Edit & Delete (Coach Only) + Video (All) */}
-                    <div className="flex items-center gap-1">
-                      {ex.youtube_url && (
+                    {/* Actions: Edit & Delete (Coach Only) */}
+                    {isCoach && (
+                      <div className="flex items-center gap-1">
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation()
-                            setViewingExercise({ exercise: ex, autoplay: true })
+                            openEditModal(ex)
                           }}
-                          className="text-red-600 dark:text-red-400 hover:text-red-700 dark:hover:text-red-300 p-1.5 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors"
-                          title="Play tutorial video"
+                          className="text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-400 p-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-lg transition-colors"
+                          title="Edit exercise"
                         >
-                          <Youtube className="w-4 h-4" />
+                          <Edit2 className="w-3.5 h-3.5" />
                         </button>
-                      )}
-                      {isCoach && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              openEditModal(ex)
-                            }}
-                            className="text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-400 p-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-lg transition-colors"
-                            title="Edit exercise"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              handleDeleteExercise(ex)
-                            }}
-                            disabled={deletingId === ex.id}
-                            className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 p-1.5 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors"
-                            title="Delete exercise"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </>
-                      )}
-                    </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            handleDeleteExercise(ex)
+                          }}
+                          disabled={deletingId === ex.id}
+                          className="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 p-1.5 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors"
+                          title="Delete exercise"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   <h3 className="text-lg font-bold text-slate-900 dark:text-white group-hover:text-emerald-700 dark:group-hover:text-emerald-400 transition-colors">

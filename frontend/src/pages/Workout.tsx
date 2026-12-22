@@ -346,11 +346,10 @@ export function Workout() {
         </div>
         <div className="space-y-2">
           <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            No Active Plan For You
+            No Active Plan
           </h2>
           <p className="text-slate-600 dark:text-slate-400 text-sm max-w-md mx-auto leading-relaxed">
-            You don&apos;t have an active training plan yet. Go to Plan Builder to create or
-            activate a plan, or link a Coach in Profile Settings.
+            Go to Plans to create or activate a plan, or link a coach in Settings.
           </p>
         </div>
         <div>
@@ -359,7 +358,7 @@ export function Workout() {
             onClick={() => navigate('/builder')}
             className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition-all"
           >
-            Go to Plan Builder
+            Go to Plans
           </button>
         </div>
       </div>

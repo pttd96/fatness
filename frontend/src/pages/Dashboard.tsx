@@ -15,7 +15,6 @@ import {
   Play,
   Plus,
   Settings,
-  Sparkles,
   UserPlus,
 } from 'lucide-react'
 import { api } from '../lib/api'
@@ -93,29 +92,23 @@ export function Dashboard() {
             </div>
 
             <div className="space-y-2">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                <Sparkles className="w-3.5 h-3.5 text-emerald-500" /> Welcome to Fatness
-              </span>
               <h2 className="text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-                No Active Plan For You
+                No Active Plan
               </h2>
               <p className="text-slate-600 dark:text-slate-400 text-sm sm:text-base leading-relaxed">
                 {hasSavedPlans ? (
                   <>
-                    You don&apos;t have an active plan for this week yet, but you have{' '}
+                    You have{' '}
                     <strong className="text-slate-900 dark:text-white">
                       {savedPlans.length} saved {savedPlans.length === 1 ? 'plan' : 'plans'}
                     </strong>{' '}
-                    ready in Plan Builder. Pick one to set active, create your own routine, or add
-                    a Coach in your profile settings.
+                    ready in Plans. Pick one to set active, or create a new routine.
                   </>
                 ) : (
                   <>
-                    You don&apos;t have an active workout plan yet. Head to{' '}
-                    <strong className="text-slate-900 dark:text-white">Plan Builder</strong> to
-                    create your own routine, or add a{' '}
-                    <strong className="text-slate-900 dark:text-white">Coach</strong> in your{' '}
-                    <strong className="text-slate-900 dark:text-white">Profile Settings</strong> so
+                    Create your first routine in{' '}
+                    <strong className="text-slate-900 dark:text-white">Plans</strong>, or add a
+                    coach in <strong className="text-slate-900 dark:text-white">Settings</strong> so
                     they can send plans to your account.
                   </>
                 )}
@@ -126,7 +119,7 @@ export function Dashboard() {
             {hasSavedPlans && (
               <div className="p-4 rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/25 border border-emerald-200/80 dark:border-emerald-800/60 text-left space-y-2.5">
                 <p className="text-xs font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
-                  Ready in Your Plan Builder
+                  Ready in Plans
                 </p>
                 <div className="flex flex-wrap gap-2">
                   {savedPlans.slice(0, 3).map((sp) => (
@@ -165,8 +158,7 @@ export function Dashboard() {
                     {userProfile.coach_by}
                   </span>
                   <p className="text-slate-500 dark:text-slate-400 text-xs mt-0.5">
-                    Any plans your coach sends will appear in Plan Builder for you to review and set
-                    active.
+                    Plans your coach sends will appear in Plans for you to preview and set active.
                   </p>
                 </div>
               </div>
@@ -179,8 +171,8 @@ export function Dashboard() {
                       Working with a Coach?
                     </span>
                     <p className="text-slate-500 dark:text-slate-400 text-xs mt-0.5">
-                      Add your coach&apos;s email in Profile Settings so they can build and share
-                      plans with you.
+                      Add your coach&apos;s email in Settings so they can build and share plans with
+                      you.
                     </p>
                   </div>
                 </div>
@@ -189,7 +181,7 @@ export function Dashboard() {
                   className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 font-bold text-xs border border-slate-200 dark:border-slate-700 transition-colors flex-shrink-0"
                 >
                   <Settings className="w-3.5 h-3.5" />
-                  Profile Settings
+                  Settings
                 </Link>
               </div>
             )}
@@ -202,7 +194,7 @@ export function Dashboard() {
                 {hasSavedPlans ? (
                   <>
                     <Layers className="w-4 h-4" />
-                    Open Plan Builder
+                    Open Plans
                   </>
                 ) : (
                   <>
@@ -216,7 +208,7 @@ export function Dashboard() {
                 className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 font-semibold text-sm border border-slate-200 dark:border-slate-700 transition-all"
               >
                 <Dumbbell className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                Movement Library
+                Browse Exercises
               </Link>
             </div>
           </div>
@@ -252,46 +244,37 @@ export function Dashboard() {
     <div className="space-y-8 pb-16">
       {/* Top Banner / Hero */}
       <div className="relative overflow-hidden rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-xs p-6 sm:p-8 transition-colors">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-2">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-              <Calendar className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              Week of{' '}
-              {plan.week_start
-                ? new Date(plan.week_start).toLocaleDateString(undefined, {
-                    month: 'short',
-                    day: 'numeric',
-                    year: 'numeric',
-                  })
-                : 'Current Week'}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                <Calendar className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                Week of{' '}
+                {plan.week_start
+                  ? new Date(plan.week_start).toLocaleDateString(undefined, {
+                      month: 'short',
+                      day: 'numeric',
+                      year: 'numeric',
+                    })
+                  : 'Current Week'}
+              </div>
+              <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold uppercase tracking-wider bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                {plan.split_type.replace(/_/g, ' ') || 'Push Pull Legs'}
+              </span>
             </div>
             <h1 className="text-3xl sm:text-4xl font-extrabold text-slate-900 dark:text-white tracking-tight">
               {activeSavedPlan?.name || 'Weekly Training Split'}
             </h1>
-            <p className="text-slate-600 dark:text-slate-400 text-sm sm:text-base max-w-xl">
-              Split style:{' '}
-              <span className="text-emerald-700 dark:text-emerald-400 font-bold uppercase tracking-wider">
-                {plan.split_type.replace(/_/g, ' ') || 'Push-Pull-Legs'}
-              </span>
-              . Track your lifts, reps, and overload week after week.
-            </p>
           </div>
 
-          {/* Action Buttons -> Direct to Plan Builder */}
-          <div className="flex flex-wrap items-center gap-3">
+          {/* Primary Action -> Edit Active Plan */}
+          <div className="flex items-center">
             <Link
               to="/builder?mode=edit"
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white font-semibold text-sm transition-all shadow-sm border border-transparent dark:border-slate-700"
             >
               <Edit3 className="w-4 h-4 text-emerald-400" />
               Edit Plan
-            </Link>
-            <Link
-              to="/builder"
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-semibold text-sm transition-all border border-slate-200 dark:border-slate-700"
-            >
-              <Layers className="w-4 h-4 text-slate-500 dark:text-slate-400" />
-              Manage Plans
             </Link>
           </div>
         </div>
@@ -385,14 +368,6 @@ export function Dashboard() {
                           {dayData.exercises.length} exercises
                         </span>
                       )}
-
-                      <Link
-                        to="/builder?mode=edit"
-                        title="Edit plan in Plan Builder"
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </Link>
                     </div>
                   </div>
 
@@ -605,7 +580,11 @@ export function Dashboard() {
                   className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-emerald-600 dark:bg-slate-800 dark:hover:bg-emerald-600 text-white font-semibold text-sm transition-all shadow-xs border border-transparent dark:border-slate-700"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
-                  {isAllCompleted ? 'Review Workout Log' : 'Start & Log Workout'}
+                  {isAllCompleted
+                    ? 'Review Log'
+                    : isPartiallyDone
+                    ? 'Continue Workout'
+                    : 'Start Workout'}
                   <ChevronRight className="w-4 h-4" />
                 </Link>
               </div>

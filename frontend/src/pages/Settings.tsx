@@ -127,13 +127,10 @@ export function Settings() {
   return (
     <div className="max-w-3xl mx-auto space-y-6 pb-20">
       <div className="border-b border-slate-200 dark:border-slate-800 pb-5">
-        <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight flex items-center gap-3">
-          <SettingsIcon className="w-8 h-8 text-emerald-600 dark:text-emerald-400" />
-          User Profile & Training Preferences
+        <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight flex items-center gap-2.5">
+          <SettingsIcon className="w-7 h-7 text-emerald-600 dark:text-emerald-400" />
+          Settings
         </h1>
-        <p className="text-slate-600 dark:text-slate-400 text-sm mt-1">
-          Tailor your fitness goals and default training parameters.
-        </p>
       </div>
 
       <form onSubmit={handleSave} className="space-y-6">
@@ -187,7 +184,7 @@ export function Settings() {
                 className="w-full px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white text-sm font-medium focus:border-emerald-500 focus:bg-white dark:focus:bg-slate-700 outline-none"
               />
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                Enter your coach's registered email address so they can assign and manage your weekly workout routines.
+                Your coach&apos;s email so they can assign your weekly plans.
               </p>
             </div>
           </div>
@@ -199,7 +196,7 @@ export function Settings() {
               <Activity className="w-4 h-4 text-orange-500 dark:text-orange-400" /> Body Metrics
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Used with logged average heart rate to estimate cardio calories burned via Keytel (2005) + Jackson non-exercise VO₂max.
+              Used with average heart rate to estimate cardio calories burned.
             </p>
           </div>
 
@@ -281,11 +278,11 @@ export function Settings() {
               {liveVo2Max !== null ? (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-orange-50 dark:bg-orange-950/50 text-orange-800 dark:text-orange-300 border border-orange-200 dark:border-orange-800/80 font-medium">
                   <Flame className="w-3.5 h-3.5 text-orange-500 dark:text-orange-400" />
-                  Est. VO₂max <span className="font-mono font-bold">~{liveVo2Max.toFixed(1)}</span> mL/kg/min · Full accuracy enabled
+                  Est. VO₂max <span className="font-mono font-bold">~{liveVo2Max.toFixed(1)}</span> mL/kg/min
                 </span>
               ) : (
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Add age &amp; biological sex for full Keytel + VO₂max calorie accuracy.
+                  Add age &amp; biological sex for higher calorie accuracy.
                 </span>
               )}
             </div>
@@ -400,7 +397,7 @@ export function Settings() {
               </>
             ) : (
               <>
-                <Save className="w-4 h-4" /> Save Profile Preferences
+                <Save className="w-4 h-4" /> Save Changes
               </>
             )}
           </button>

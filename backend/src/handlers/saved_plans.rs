@@ -700,7 +700,7 @@ pub async fn share_saved_plan(
     .bind(&sender_email)
     .bind(format!("Plan Shared by {}", sender_name))
     .bind(format!(
-        "{} shared \"{}\" with you. Open Plan Builder to preview or set it active.",
+        "{} shared \"{}\" with you. Open Plans to preview or set it active.",
         sender_name, source.name
     ))
     .execute(&mut *tx)

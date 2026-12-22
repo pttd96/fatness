@@ -2,7 +2,7 @@ import { Link, useLocation } from 'react-router-dom'
 import {
   Dumbbell,
   Calendar,
-  PlusCircle,
+  Layers,
   BookOpen,
   Settings,
   LogOut,
@@ -22,8 +22,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
   const navItems = [
     { name: 'Dashboard', path: '/dashboard', icon: Calendar },
     ...(isCoach ? [{ name: 'Clients', path: '/coach', icon: Users }] : []),
-    { name: 'Plan Builder', path: '/builder', icon: PlusCircle },
-    { name: 'Exercise Library', path: '/exercises', icon: BookOpen },
+    { name: 'Plans', path: '/builder', icon: Layers },
+    { name: 'Exercises', path: '/exercises', icon: BookOpen },
     { name: 'Settings', path: '/settings', icon: Settings },
   ]
 
@@ -34,15 +34,12 @@ export function Layout({ children }: { children: React.ReactNode }) {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
           <div className="flex items-center gap-8">
             <Link to="/dashboard" className="flex items-center gap-2.5 group">
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-500 flex items-center justify-center text-white font-extrabold shadow-md shadow-emerald-500/20 group-hover:scale-105 transition-transform">
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-emerald-600 to-teal-500 flex items-center justify-center text-white font-extrabold shadow-md shadow-emerald-500/20 group-hover:scale-105 transition-transform">
                 <Dumbbell className="w-5 h-5 text-white" />
               </div>
-              <div>
-                <span className="text-xl font-black tracking-tight text-slate-900 dark:text-white flex items-center gap-1.5">
-                  FATNESS <span className="text-emerald-700 dark:text-emerald-400 text-xs px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 font-bold">v1</span>
-                </span>
-                <p className="text-[10px] text-slate-500 dark:text-slate-400 -mt-0.5 tracking-wider uppercase font-semibold">Track • Overload • Conquer</p>
-              </div>
+              <span className="text-xl font-black tracking-tight text-slate-900 dark:text-white">
+                FATNESS
+              </span>
             </Link>
 
             {/* Desktop Navigation */}
@@ -70,16 +67,15 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
           <div className="flex items-center gap-3">
             {user && (
-              <div className="hidden sm:flex flex-col text-right">
-                <div className="flex items-center justify-end gap-1.5">
-                  <span className="text-xs text-slate-400 dark:text-slate-500">Signed in</span>
-                  {isCoach && (
-                    <span className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
-                      COACH
-                    </span>
-                  )}
-                </div>
-                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 truncate max-w-[150px]">{user.email}</span>
+              <div className="hidden sm:flex items-center gap-2">
+                {isCoach && (
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase tracking-wider bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
+                    COACH
+                  </span>
+                )}
+                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200 truncate max-w-[160px]">
+                  {user.email}
+                </span>
               </div>
             )}
 
