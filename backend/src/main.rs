@@ -97,6 +97,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         rate_limit_burst = config.rate_limit_burst,
         feature_ai_planner = config.ai.feature_ai_planner,
         llm_model = %config.ai.llm_model,
+        llm_fallback_models = ?config.ai.llm_fallback_models,
         llm_configured = config.ai.is_llm_configured(),
         "Initialized API security and AI policy"
     );

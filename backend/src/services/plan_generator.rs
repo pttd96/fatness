@@ -3,6 +3,8 @@
 //!   - Dedicated structured-output JSON plan generation (`response_format: json_schema` with
 //!     automatic `json_object` fallback and `finish_reason == "length"` truncation detection)
 
+use std::time::Duration;
+
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -14,6 +16,25 @@ const OPEN_TAG: &str = "<plan_json>";
 const CLOSE_TAG: &str = "</plan_json>";
 const READY_TAG: &str = "<ready_for_plan/>";
 const MAX_CONTROL_TAG_LEN: usize = READY_TAG.len();
+
+fn is_failover_status(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 404 | 429 | 500 | 502 | 503 | 504)
+}
+
+fn map_upstream_error(status: reqwest::StatusCode) -> AppError {
+    match status.as_u16() {
+        429 => AppError::TooManyRequests(
+            "The AI provider is temporarily rate-limited. Please retry shortly.".to_string(),
+        ),
+        503 => AppError::ServiceUnavailable(
+            "The AI model is experiencing high demand right now. Please try again in a few seconds."
+                .to_string(),
+        ),
+        _ => AppError::ServiceUnavailable(
+            "The AI service returned an error. Please try again shortly.".to_string(),
+        ),
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct TokenUsage {
@@ -248,12 +269,14 @@ struct NonStreamMessage {
 pub struct StreamCompletionOutcome {
     pub split: SplitResult,
     pub usage: TokenUsage,
+    pub model_used: String,
 }
 
 #[derive(Debug)]
 pub struct StructuredPlanOutcome {
     pub raw_json: String,
     pub usage: TokenUsage,
+    pub model_used: String,
 }
 
 /// Gemini OpenAI-compatible strict JSON Schema for a weekly plan draft.
@@ -329,7 +352,8 @@ fn require_api_key(ai_config: &AiConfig) -> Result<&str, AppError> {
 }
 
 /// Step 1: Streams a conversational chat completion from the configured OpenAI-compatible
-/// LLM endpoint (defaulting to Google Gemini API).
+/// LLM endpoint (defaulting to Google Gemini API), automatically failing over across
+/// `LLM_FALLBACK_MODELS` on transient `503`/`429`/`5xx`/`404` responses.
 pub async fn stream_chat_completion(
     http_client: &reqwest::Client,
     ai_config: &AiConfig,
@@ -337,48 +361,82 @@ pub async fn stream_chat_completion(
     tx: &mpsc::Sender<StreamEventOut>,
 ) -> Result<StreamCompletionOutcome, AppError> {
     let api_key = require_api_key(ai_config)?;
+    let candidates = ai_config.candidate_models();
 
-    let payload = ChatCompletionRequest {
-        model: &ai_config.llm_model,
-        messages,
-        stream: true,
-        max_tokens: ai_config.max_output_tokens,
-        temperature: 0.4,
-        response_format: None,
-    };
+    let mut selected_response: Option<(String, reqwest::Response)> = None;
+    let mut last_error: Option<AppError> = None;
 
-    let response = http_client
-        .post(&ai_config.llm_base_url)
-        .bearer_auth(api_key)
-        .header(reqwest::header::ACCEPT, "text/event-stream")
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| {
-            tracing::error!("Failed to connect to LLM provider: {:?}", e);
-            AppError::ServiceUnavailable(
-                "Could not reach the AI service. Please try again in a moment.".to_string(),
-            )
-        })?;
+    for (idx, model) in candidates.iter().enumerate() {
+        let has_more = idx + 1 < candidates.len();
+        let payload = ChatCompletionRequest {
+            model,
+            messages,
+            stream: true,
+            max_tokens: ai_config.max_output_tokens,
+            temperature: 0.4,
+            response_format: None,
+        };
 
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-        tracing::error!(
-            status = %status,
-            body = %body.chars().take(500).collect::<String>(),
-            "LLM provider returned error status"
-        );
-        return Err(if status.as_u16() == 429 {
-            AppError::TooManyRequests(
-                "The AI provider is temporarily rate-limited. Please retry shortly.".to_string(),
-            )
-        } else {
-            AppError::ServiceUnavailable(
-                "The AI service returned an error. Please try again shortly.".to_string(),
-            )
-        });
+        let resp_res = http_client
+            .post(&ai_config.llm_base_url)
+            .bearer_auth(api_key)
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .json(&payload)
+            .send()
+            .await;
+
+        match resp_res {
+            Ok(resp) if resp.status().is_success() => {
+                selected_response = Some((model.clone(), resp));
+                break;
+            }
+            Ok(resp) => {
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                tracing::warn!(
+                    model = %model,
+                    status = %status,
+                    body = %body.chars().take(500).collect::<String>(),
+                    has_fallback = has_more,
+                    "LLM provider returned error status during chat stream"
+                );
+                last_error = Some(map_upstream_error(status));
+                if has_more && is_failover_status(status) {
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    continue;
+                }
+                break;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    model = %model,
+                    error = ?e,
+                    has_fallback = has_more,
+                    "Failed to connect to LLM provider during chat stream"
+                );
+                last_error = Some(AppError::ServiceUnavailable(
+                    "Could not reach the AI service. Please try again in a moment.".to_string(),
+                ));
+                if has_more {
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    continue;
+                }
+                break;
+            }
+        }
     }
+
+    let (model_used, response) = match selected_response {
+        Some(pair) => pair,
+        None => {
+            return Err(last_error.unwrap_or_else(|| {
+                AppError::ServiceUnavailable(
+                    "The AI service is temporarily unavailable. Please try again shortly."
+                        .to_string(),
+                )
+            }));
+        }
+    };
 
     let mut splitter = PlanStreamSplitter::new();
     let mut usage = TokenUsage::default();
@@ -452,33 +510,39 @@ pub async fn stream_chat_completion(
         let _ = tx.send(evt).await;
     }
 
-    Ok(StreamCompletionOutcome { split, usage })
+    Ok(StreamCompletionOutcome {
+        split,
+        usage,
+        model_used,
+    })
 }
 
 async fn send_structured_request(
     http_client: &reqwest::Client,
-    ai_config: &AiConfig,
+    llm_base_url: &str,
     api_key: &str,
+    model: &str,
+    max_output_tokens: u32,
     messages: &[LlmChatMessage],
     response_format: Value,
 ) -> Result<reqwest::Response, AppError> {
     let payload = ChatCompletionRequest {
-        model: &ai_config.llm_model,
+        model,
         messages,
         stream: false,
-        max_tokens: ai_config.max_output_tokens,
+        max_tokens: max_output_tokens,
         temperature: 0.1,
         response_format: Some(response_format),
     };
 
     http_client
-        .post(&ai_config.llm_base_url)
+        .post(llm_base_url)
         .bearer_auth(api_key)
         .json(&payload)
         .send()
         .await
         .map_err(|e| {
-            tracing::error!("Failed to connect to LLM provider for structured plan: {:?}", e);
+            tracing::warn!(model = %model, error = ?e, "Failed to connect to LLM provider for structured plan");
             AppError::ServiceUnavailable(
                 "Could not reach the AI service to generate the plan preview. Please try again."
                     .to_string(),
@@ -487,58 +551,109 @@ async fn send_structured_request(
 }
 
 /// Step 2: Dedicated JSON-only structured output request (`response_format: json_schema`,
-/// automatically falling back to `json_object` if a provider rejects `json_schema` with 400).
+/// automatically falling back to `json_object` on HTTP 400 and failing over across
+/// `LLM_FALLBACK_MODELS` on transient `503`/`429`/`5xx`/`404` responses).
 pub async fn generate_structured_plan_json(
     http_client: &reqwest::Client,
     ai_config: &AiConfig,
     messages: &[LlmChatMessage],
 ) -> Result<StructuredPlanOutcome, AppError> {
     let api_key = require_api_key(ai_config)?;
+    let candidates = ai_config.candidate_models();
 
-    let mut response = send_structured_request(
-        http_client,
-        ai_config,
-        api_key,
-        messages,
-        weekly_plan_response_format_schema(),
-    )
-    .await?;
+    let mut selected: Option<(String, reqwest::Response)> = None;
+    let mut last_error: Option<AppError> = None;
 
-    // Automatic portability fallback if an upstream model/endpoint rejects `json_schema` with 400
-    if response.status().as_u16() == 400 {
-        let first_err = response.text().await.unwrap_or_default();
-        tracing::warn!(
-            body = %first_err.chars().take(400).collect::<String>(),
-            "Upstream rejected json_schema response_format; retrying with json_object"
-        );
-        response = send_structured_request(
+    for (idx, model) in candidates.iter().enumerate() {
+        let has_more = idx + 1 < candidates.len();
+
+        let resp_res = send_structured_request(
             http_client,
-            ai_config,
+            &ai_config.llm_base_url,
             api_key,
+            model,
+            ai_config.max_output_tokens,
             messages,
-            json!({ "type": "json_object" }),
+            weekly_plan_response_format_schema(),
         )
-        .await?;
-    }
+        .await;
 
-    if !response.status().is_success() {
+        let mut response = match resp_res {
+            Ok(r) => r,
+            Err(err) => {
+                last_error = Some(err);
+                if has_more {
+                    tokio::time::sleep(Duration::from_millis(350)).await;
+                    continue;
+                }
+                break;
+            }
+        };
+
+        // Automatic portability fallback if an upstream model rejects `json_schema` with 400
+        if response.status().as_u16() == 400 {
+            let first_err = response.text().await.unwrap_or_default();
+            tracing::warn!(
+                model = %model,
+                body = %first_err.chars().take(400).collect::<String>(),
+                "Upstream rejected json_schema response_format; retrying with json_object"
+            );
+            match send_structured_request(
+                http_client,
+                &ai_config.llm_base_url,
+                api_key,
+                model,
+                ai_config.max_output_tokens,
+                messages,
+                json!({ "type": "json_object" }),
+            )
+            .await
+            {
+                Ok(r) => response = r,
+                Err(err) => {
+                    last_error = Some(err);
+                    if has_more {
+                        tokio::time::sleep(Duration::from_millis(350)).await;
+                        continue;
+                    }
+                    break;
+                }
+            }
+        }
+
+        if response.status().is_success() {
+            selected = Some((model.clone(), response));
+            break;
+        }
+
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        tracing::error!(
+        tracing::warn!(
+            model = %model,
             status = %status,
             body = %body.chars().take(500).collect::<String>(),
+            has_fallback = has_more,
             "LLM provider returned error status during structured plan generation"
         );
-        return Err(if status.as_u16() == 429 {
-            AppError::TooManyRequests(
-                "The AI provider is temporarily rate-limited. Please retry shortly.".to_string(),
-            )
-        } else {
-            AppError::ServiceUnavailable(
-                "The AI service returned an error while generating the plan preview.".to_string(),
-            )
-        });
+        last_error = Some(map_upstream_error(status));
+        if has_more && is_failover_status(status) {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            continue;
+        }
+        break;
     }
+
+    let (model_used, response) = match selected {
+        Some(pair) => pair,
+        None => {
+            return Err(last_error.unwrap_or_else(|| {
+                AppError::ServiceUnavailable(
+                    "The AI service returned an error while generating the plan preview."
+                        .to_string(),
+                )
+            }));
+        }
+    };
 
     let parsed: NonStreamCompletionResponse = response.json().await.map_err(|e| {
         tracing::error!("Failed to decode structured LLM JSON response: {:?}", e);
@@ -550,7 +665,7 @@ pub async fn generate_structured_plan_json(
     })?;
 
     if choice.finish_reason.as_deref() == Some("length") {
-        tracing::warn!("Structured plan generation stopped due to max_tokens length limit");
+        tracing::warn!(model = %model_used, "Structured plan generation stopped due to max_tokens length limit");
         return Err(AppError::BadRequest(
             "The generated plan was too large for the token limit. Ask the AI for slightly fewer exercises or shorter notes and try generating again."
                 .to_string(),
@@ -571,7 +686,11 @@ pub async fn generate_structured_plan_json(
         completion_tokens: parsed.usage.as_ref().and_then(|u| u.completion_tokens),
     };
 
-    Ok(StructuredPlanOutcome { raw_json, usage })
+    Ok(StructuredPlanOutcome {
+        raw_json,
+        usage,
+        model_used,
+    })
 }
 
 #[cfg(test)]

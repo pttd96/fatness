@@ -668,7 +668,7 @@ pub async fn send_message(
                             "#,
                         )
                         .bind(&draft_json_val)
-                        .bind(&ai_config.llm_model)
+                        .bind(&outcome.model_used)
                         .bind(next_title)
                         .bind(conversation_id)
                         .execute(&db)
@@ -848,7 +848,7 @@ pub async fn send_message(
                         "#,
                     )
                     .bind(&draft_json_val)
-                    .bind(&ai_config.llm_model)
+                    .bind(&outcome.model_used)
                     .bind(next_title)
                     .bind(conversation_id)
                     .execute(&db)
@@ -861,7 +861,7 @@ pub async fn send_message(
                     let _ = sqlx::query(
                         "UPDATE public.ai_conversations SET model_used = $1, updated_at = now() WHERE id = $2",
                     )
-                    .bind(&ai_config.llm_model)
+                    .bind(&outcome.model_used)
                     .bind(conversation_id)
                     .execute(&db)
                     .await;
@@ -1113,7 +1113,7 @@ pub async fn generate_conversation_plan(
         "#,
     )
     .bind(&draft_json_val)
-    .bind(&state.ai_config.llm_model)
+    .bind(&outcome.model_used)
     .bind(next_title)
     .bind(conversation_id)
     .execute(&state.db)

@@ -13,6 +13,7 @@ pub const DEFAULT_RATE_LIMIT_BURST: u32 = 40;
 pub const DEFAULT_LLM_BASE_URL: &str =
     "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
 pub const DEFAULT_LLM_MODEL: &str = "gemini-4-hydrogen";
+pub const DEFAULT_LLM_FALLBACK_MODELS: &[&str] = &["gemini-3.8-flash", "gemini-3.5-flash-lite"];
 pub const DEFAULT_AI_MAX_OUTPUT_TOKENS: u32 = 8192;
 pub const DEFAULT_AI_DAILY_LIMIT_VIP: i64 = 20;
 pub const DEFAULT_AI_DAILY_LIMIT_ADMIN: i64 = 100;
@@ -27,6 +28,7 @@ pub struct AiConfig {
     pub llm_base_url: String,
     pub llm_api_key: Option<String>,
     pub llm_model: String,
+    pub llm_fallback_models: Vec<String>,
     pub max_output_tokens: u32,
     pub daily_limit_vip: i64,
     pub daily_limit_admin: i64,
@@ -44,6 +46,46 @@ impl AiConfig {
             .filter(|s| !s.is_empty())
             .is_some()
     }
+
+    /// Returns the ordered, deduplicated list of models to try: `[primary, ...fallbacks]`.
+    pub fn candidate_models(&self) -> Vec<String> {
+        let mut models = Vec::with_capacity(1 + self.llm_fallback_models.len());
+        models.push(self.llm_model.clone());
+        for fb in &self.llm_fallback_models {
+            if !models.iter().any(|m| m.eq_ignore_ascii_case(fb)) {
+                models.push(fb.clone());
+            }
+        }
+        models
+    }
+}
+
+pub fn parse_fallback_models(raw: Option<&str>, primary_model: &str) -> Vec<String> {
+    let raw_trimmed = raw.map(str::trim);
+    let entries: Vec<String> = match raw_trimmed {
+        None | Some("") => DEFAULT_LLM_FALLBACK_MODELS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+        Some(val) if val.eq_ignore_ascii_case("none") => Vec::new(),
+        Some(val) => val
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect(),
+    };
+
+    let mut result = Vec::new();
+    for model in entries {
+        if model.eq_ignore_ascii_case(primary_model) {
+            continue;
+        }
+        if !result.iter().any(|m: &String| m.eq_ignore_ascii_case(&model)) {
+            result.push(model);
+        }
+    }
+    result
 }
 
 #[derive(Clone, Debug)]
@@ -180,6 +222,11 @@ impl Config {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| DEFAULT_LLM_MODEL.to_string());
 
+        let llm_fallback_models = parse_fallback_models(
+            env::var("LLM_FALLBACK_MODELS").ok().as_deref(),
+            &llm_model,
+        );
+
         let max_output_tokens =
             parse_positive_env("AI_MAX_OUTPUT_TOKENS", DEFAULT_AI_MAX_OUTPUT_TOKENS)?;
         let daily_limit_vip =
@@ -204,6 +251,7 @@ impl Config {
             llm_base_url,
             llm_api_key,
             llm_model,
+            llm_fallback_models,
             max_output_tokens,
             daily_limit_vip,
             daily_limit_admin,
@@ -231,8 +279,8 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_allowed_origins, parse_binary_feature_flag, DEFAULT_ALLOWED_ORIGINS,
-        DEFAULT_LLM_MODEL,
+        parse_allowed_origins, parse_binary_feature_flag, parse_fallback_models,
+        DEFAULT_ALLOWED_ORIGINS, DEFAULT_LLM_MODEL,
     };
 
     #[test]
@@ -279,5 +327,20 @@ mod tests {
     #[test]
     fn default_llm_model_is_gemini_4_hydrogen() {
         assert_eq!(DEFAULT_LLM_MODEL, "gemini-4-hydrogen");
+    }
+
+    #[test]
+    fn parses_fallback_models_and_deduplicates_primary() {
+        let defaults = parse_fallback_models(None, "gemini-4-hydrogen");
+        assert_eq!(defaults, vec!["gemini-3.8-flash", "gemini-3.5-flash-lite"]);
+
+        let custom = parse_fallback_models(
+            Some("gemini-3.8-flash, gemini-2.5-flash, gemini-3.8-flash"),
+            "gemini-3.8-flash",
+        );
+        assert_eq!(custom, vec!["gemini-2.5-flash"]);
+
+        let disabled = parse_fallback_models(Some("none"), "gemini-4-hydrogen");
+        assert!(disabled.is_empty());
     }
 }
