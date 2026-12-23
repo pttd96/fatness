@@ -12,7 +12,7 @@ use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{errors::AppError, AppState};
+use crate::{errors::AppError, models::ai::AccessRole, AppState};
 
 #[derive(Debug, Clone)]
 pub struct AuthUser {
@@ -22,6 +22,30 @@ pub struct AuthUser {
 
 #[derive(Debug, Clone)]
 pub struct CoachUser(pub AuthUser);
+
+#[derive(Debug, Clone)]
+pub struct AiAccessUser {
+    pub auth: AuthUser,
+    pub access_role: AccessRole,
+}
+
+pub async fn fetch_user_access_role(
+    db: &sqlx::PgPool,
+    user_id: Uuid,
+) -> Result<AccessRole, AppError> {
+    let raw_role = sqlx::query_scalar::<_, String>(
+        "SELECT role FROM public.user_roles WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(db)
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to check user access role: {:?}", e);
+        AppError::InternalError("Failed to verify user access permissions".to_string())
+    })?;
+
+    Ok(AccessRole::from_db_str(raw_role.as_deref()))
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 struct LegacyClaims {
@@ -193,6 +217,32 @@ impl FromRequestParts<AppState> for CoachUser {
         }
 
         Ok(CoachUser(auth_user))
+    }
+}
+
+impl FromRequestParts<AppState> for AiAccessUser {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        if !state.ai_config.feature_ai_planner {
+            return Err(AppError::Forbidden(
+                "AI Plan Builder is currently disabled".to_string(),
+            ));
+        }
+
+        let auth = AuthUser::from_request_parts(parts, state).await?;
+        let access_role = fetch_user_access_role(&state.db, auth.user_id).await?;
+
+        if !access_role.has_ai_access() {
+            return Err(AppError::Forbidden(
+                "AI Plan Builder is restricted to VIP and Admin users".to_string(),
+            ));
+        }
+
+        Ok(AiAccessUser { auth, access_role })
     }
 }
 

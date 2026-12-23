@@ -9,12 +9,14 @@ import {
   Layers,
   Plus,
   Search,
+  Sparkles,
   Trash2,
   Users,
   X,
   Zap,
 } from 'lucide-react'
 import { api } from '../lib/api'
+import { AiPlanStudio } from '../components/AiPlanStudio'
 import { PlanListCard } from '../components/PlanListCard'
 import {
   PlanEditorView,
@@ -37,6 +39,7 @@ import {
 import { MOCK_EXERCISES } from '../lib/mockData'
 import { useAuth } from '../hooks/useAuth'
 import type {
+  AiStatusResponse,
   ClientLookupResponse,
   Exercise,
   SavedPlanSummary,
@@ -116,6 +119,9 @@ export function PlanBuilder() {
 
   // Focused Editor State (null = Plans List Hub View)
   const [editorSession, setEditorSession] = useState<EditorSession | null>(null)
+  const [aiStatus, setAiStatus] = useState<AiStatusResponse | null>(null)
+  const [aiStudioOpen, setAiStudioOpen] = useState(false)
+  const [aiInitialClientId, setAiInitialClientId] = useState<string | null>(null)
 
   // Feedback & Action States
   const [saving, setSaving] = useState(false)
@@ -196,11 +202,31 @@ export function PlanBuilder() {
           .catch((err) => console.error('Failed to load coach clients:', err))
       }
 
-      const { ownPlan, savedItems } = await fetchHubData()
+      const [{ ownPlan, savedItems }, aiStatusRes] = await Promise.all([
+        fetchHubData(),
+        user ? api.ai.status().catch(() => null) : Promise.resolve(null),
+      ])
       if (cancelled) return
+      setAiStatus(aiStatusRes)
 
-      // Deep-link: Coach editing or sending a new plan to a Client (/builder?clientId=...)
-      if (isCoach && urlClientId) {
+      // Deep-link: AI Weekly Plan Builder (/builder?mode=ai[&clientId=...])
+      if (urlMode === 'ai') {
+        if (aiStatusRes?.feature_enabled && aiStatusRes?.has_access) {
+          setEditorSession(null)
+          setAiInitialClientId(isCoach && urlClientId ? urlClientId : null)
+          setAiStudioOpen(true)
+        } else {
+          setAiStudioOpen(false)
+          setEditorSession(null)
+          setErrorBanner(
+            aiStatusRes && !aiStatusRes.feature_enabled
+              ? 'AI Plan Builder is currently disabled.'
+              : 'AI Plan Builder is restricted to VIP and Admin users.'
+          )
+        }
+      } else if (isCoach && urlClientId) {
+        // Deep-link: Coach editing or sending a new plan to a Client (/builder?clientId=...)
+        setAiStudioOpen(false)
         try {
           const client = await api.coach.getClient(urlClientId)
           if (cancelled) return
@@ -293,7 +319,7 @@ export function PlanBuilder() {
     return () => {
       cancelled = true
     }
-  }, [isCoach, urlClientId, urlMode, urlRolledOver, fetchHubData, showNotice])
+  }, [isCoach, user, urlClientId, urlMode, urlRolledOver, fetchHubData, showNotice])
 
   // Match the active weekly plan to its saved_plans entry
   const activeLinkedSavedPlan = useMemo(() => {
@@ -718,12 +744,71 @@ export function PlanBuilder() {
     }
   }
 
+  const handleOpenAiStudio = (clientId: string | null = null) => {
+    setErrorBanner(null)
+    setEditorSession(null)
+    setAiInitialClientId(clientId)
+    setAiStudioOpen(true)
+  }
+
+  const handleCloseAiStudio = () => {
+    setAiStudioOpen(false)
+    setAiInitialClientId(null)
+    if (urlMode === 'ai' || urlClientId) {
+      setSearchParams({}, { replace: true })
+    }
+  }
+
+  const handleOpenAiSavedInEditor = (saved: SavedPlanWithExercises) => {
+    setSavedDetailsCache((prev) => ({ ...prev, [saved.id]: saved }))
+    setAiStudioOpen(false)
+    setAiInitialClientId(null)
+    if (urlMode === 'ai' || urlClientId) {
+      setSearchParams({}, { replace: true })
+    }
+    const hydrated = savedPlanToBuilderDays(saved)
+    setEditorSession({
+      key: `edit-saved-${saved.id}-${Date.now()}`,
+      kind: 'edit_saved',
+      savedPlanId: saved.id,
+      initialName: saved.name,
+      initialDescription: saved.description,
+      initialSplitType: normalizeSplitType(saved.split_type),
+      initialWeekStart: getMondayOfCurrentWeek(),
+      initialSetActive: false,
+      initialDays:
+        hydrated.length > 0 ? hydrated : [{ dayIndex: 1, dayLabel: 'Day 1', exercises: [] }],
+    })
+  }
+
   if (loading) {
     return (
       <div className="max-w-4xl mx-auto py-24 flex items-center justify-center text-slate-500 dark:text-slate-400">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-emerald-600 mr-3" />
         Loading plans...
       </div>
+    )
+  }
+
+  // Focused AI Weekly Plan Builder Workspace
+  if (aiStudioOpen && aiStatus?.feature_enabled && aiStatus?.has_access) {
+    return (
+      <AiPlanStudio
+        initialStatus={aiStatus}
+        isCoach={isCoach}
+        coachClients={coachClients}
+        initialClientId={aiInitialClientId}
+        canCreateMoreSavedPlans={canCreateMoreSaved}
+        savedCount={savedCount}
+        savedLimit={savedLimit}
+        onBack={handleCloseAiStudio}
+        onSavedPlanCreated={async (created) => {
+          setSavedDetailsCache((prev) => ({ ...prev, [created.id]: created }))
+          await fetchHubData()
+          showNotice(`Saved "${created.name}" from AI Coach into your plans!`)
+        }}
+        onOpenSavedInEditor={handleOpenAiSavedInEditor}
+      />
     )
   }
 
@@ -818,6 +903,17 @@ export function PlanBuilder() {
             </div>
           </div>
 
+          {aiStatus?.feature_enabled && aiStatus?.has_access && (
+            <button
+              type="button"
+              onClick={() => handleOpenAiStudio(null)}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white font-bold text-xs sm:text-sm shadow-md shadow-emerald-600/20 transition-all flex-shrink-0"
+            >
+              <Sparkles className="w-4 h-4" />
+              Build with AI
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleOpenCreatePersonal}
@@ -864,14 +960,26 @@ export function PlanBuilder() {
               Create a plan from scratch or start with a split template.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleOpenCreatePersonal}
-            className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition-all"
-          >
-            <Plus className="w-4 h-4 stroke-[3]" />
-            Create Your First Plan
-          </button>
+          <div className="flex items-center justify-center gap-2.5 flex-wrap">
+            {aiStatus?.feature_enabled && aiStatus?.has_access && (
+              <button
+                type="button"
+                onClick={() => handleOpenAiStudio(null)}
+                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition-all"
+              >
+                <Sparkles className="w-4 h-4" />
+                Build with AI
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleOpenCreatePersonal}
+              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition-all"
+            >
+              <Plus className="w-4 h-4 stroke-[3]" />
+              Create Your First Plan
+            </button>
+          </div>
         </div>
       ) : (
         <div className="space-y-3">

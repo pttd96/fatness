@@ -61,6 +61,7 @@ export function CoachClients() {
   const [highlightedClientId, setHighlightedClientId] = useState<string | null>(null)
   const [lookupResult, setLookupResult] = useState<ClientLookupResponse | null>(null)
   const [rollingOverClientId, setRollingOverClientId] = useState<string | null>(null)
+  const [canUseAiBuilder, setCanUseAiBuilder] = useState(false)
 
   const lookupUnassignedClient = useCallback(async (emailToSearch: string) => {
     const trimmed = emailToSearch.trim()
@@ -88,9 +89,14 @@ export function CoachClients() {
       setLoadingRoster(true)
       let roster: ClientLookupResponse[] = []
       try {
-        roster = (await api.coach.listClients()) || []
+        const [rosterRes, aiStatusRes] = await Promise.all([
+          api.coach.listClients(),
+          api.ai.status().catch(() => null),
+        ])
+        roster = rosterRes || []
         if (!cancelled) {
           setAssignedClients(roster)
+          setCanUseAiBuilder(Boolean(aiStatusRes?.feature_enabled && aiStatusRes?.has_access))
         }
       } catch (err) {
         console.error('Failed to load assigned clients', err)
@@ -324,6 +330,16 @@ export function CoachClients() {
                 <Copy className="w-3.5 h-3.5" />
                 {isRolling ? '...' : 'Roll Over'}
               </button>
+              {canUseAiBuilder && (
+                <button
+                  type="button"
+                  onClick={() => navigate(`/builder?clientId=${client.client_id}&mode=ai`)}
+                  title="Draft a weekly plan for this client using AI Coach"
+                  className="p-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 transition-all"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => navigate(`/builder?clientId=${client.client_id}&mode=new`)}
@@ -334,14 +350,27 @@ export function CoachClients() {
               </button>
             </>
           ) : (
-            <button
-              type="button"
-              onClick={() => navigate(`/builder?clientId=${client.client_id}&mode=new`)}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-xs transition-all"
-            >
-              <Plus className="w-3.5 h-3.5 stroke-[3]" />
-              Create Plan
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => navigate(`/builder?clientId=${client.client_id}&mode=new`)}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-xs transition-all"
+              >
+                <Plus className="w-3.5 h-3.5 stroke-[3]" />
+                Create Plan
+              </button>
+              {canUseAiBuilder && (
+                <button
+                  type="button"
+                  onClick={() => navigate(`/builder?clientId=${client.client_id}&mode=ai`)}
+                  title="Draft a weekly plan for this client using AI Coach"
+                  className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-bold text-xs transition-all"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  AI
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>

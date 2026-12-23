@@ -183,6 +183,13 @@ All routes are registered in [`backend/src/main.rs`](file:///Users/admin/code/fa
 | `GET` | `/notifications` | `get_recent_notifications` | [`handlers/notifications.rs`](file:///Users/admin/code/fatness/backend/src/handlers/notifications.rs) | Get top 5 recent notifications + unread count | Yes |
 | `PATCH` | `/notifications/{id}/read` | `mark_as_read` | [`handlers/notifications.rs`](file:///Users/admin/code/fatness/backend/src/handlers/notifications.rs) | Mark specific notification as read | Yes |
 | `POST` | `/notifications/read-all` | `mark_all_read` | [`handlers/notifications.rs`](file:///Users/admin/code/fatness/backend/src/handlers/notifications.rs) | Mark all notifications as read | Yes |
+| `GET` | `/ai/status` | `get_ai_status` | [`handlers/ai.rs`](backend/src/handlers/ai.rs) | Feature flag, access role (`NORMAL_USER`/`VIP_USER`/`ADMIN`), and daily quota status | Yes |
+| `GET` | `/ai/conversations` | `list_conversations` | [`handlers/ai.rs`](backend/src/handlers/ai.rs) | List user's persisted AI plan conversations | Yes (`VIP_USER`/`ADMIN` + flag) |
+| `POST` | `/ai/conversations` | `create_conversation` | [`handlers/ai.rs`](backend/src/handlers/ai.rs) | Create AI conversation (optional `target_client_id` for `COACH`) | Yes (`VIP_USER`/`ADMIN` + flag) |
+| `GET` | `/ai/conversations/{id}` | `get_conversation` | [`handlers/ai.rs`](backend/src/handlers/ai.rs) | Get conversation messages and latest validated plan draft | Yes (`VIP_USER`/`ADMIN` + flag) |
+| `DELETE` | `/ai/conversations/{id}` | `delete_conversation` | [`handlers/ai.rs`](backend/src/handlers/ai.rs) | Delete conversation and its messages | Yes (`VIP_USER`/`ADMIN` + flag) |
+| `POST` | `/ai/conversations/{id}/messages` | `send_message` | [`handlers/ai.rs`](backend/src/handlers/ai.rs) | Persist user turn & stream Gemini SSE response + validated `<plan_json>` draft | Yes (`VIP_USER`/`ADMIN` + flag) |
+| `POST` | `/ai/conversations/{id}/save` | `save_conversation_draft` | [`handlers/ai.rs`](backend/src/handlers/ai.rs) | Explicitly save latest AI draft into `saved_plans` as `From AI Coach` | Yes (`VIP_USER`/`ADMIN` + flag) |
 
 ---
 
@@ -290,13 +297,21 @@ Supabase modern auth has migrated from symmetric HS256 secrets (`SUPABASE_JWT_SE
 5. If legacy HS256 secret is configured, supports local validation fallback.
 
 ### Role-Based Access Control (RBAC)
-- **Roles:** `CLIENT` (default for all signups) and `COACH`.
+- **Domain Roles (`user_profiles.role`):** `CLIENT` (default for all signups) and `COACH`.
 - **Granting Coach Role:** Granted exclusively via direct database execution:
   ```sql
   UPDATE public.user_profiles SET role = 'COACH' WHERE email = 'coach@example.com';
   ```
-- **Backend Enforcement:** Axum `CoachUser` extractor queries `user_profiles.role` for the caller's UUID, returning HTTP `403 Forbidden` for non-coaches.
-- **Frontend Permissions:** `useAuth().isCoach` controls visibility of the "Clients" tab and Add/Edit/Delete actions in the Exercise Library.
+- **Access / Entitlement Roles (`public.user_roles`):** `NORMAL_USER` (implicit default when no row exists), `VIP_USER`, and `ADMIN`. Controls gated features such as the AI Weekly Plan Builder alongside `FEATURE_AI_PLANNER=0|1` (default `0`).
+  ```sql
+  INSERT INTO public.user_roles (user_id, role)
+  SELECT id, 'VIP_USER' FROM auth.users WHERE email = 'vip@example.com'
+  ON CONFLICT (user_id) DO UPDATE SET role = EXCLUDED.role, updated_at = now();
+  ```
+- **Backend Enforcement:**
+  - `CoachUser` extractor verifies `user_profiles.role = 'COACH'`, returning `403 Forbidden` otherwise.
+  - `AiAccessUser` extractor verifies `FEATURE_AI_PLANNER=1` and `user_roles.role IN ('VIP_USER', 'ADMIN')`, returning `403 Forbidden` otherwise.
+- **Frontend Permissions:** `useAuth().isCoach` controls visibility of the "Clients" tab and Exercise Library editing; `GET /ai/status` controls visibility of the "Build with AI" workspace so toggling `FEATURE_AI_PLANNER` takes effect immediately without rebuilding the frontend.
 
 ### API Security Hardening
 - **Strict CORS Allowlist:** Configured via `ALLOWED_ORIGINS` (comma-separated, rejects `*`), defaulting to Firebase Hosting (`https://fatness-514604.web.app`, `https://fatness-514604.firebaseapp.com`) and local Vite dev (`http://localhost:5173`, `http://127.0.0.1:5173`), allowing only `GET/POST/PUT/PATCH/DELETE/OPTIONS` and `Authorization/Content-Type/Accept`.

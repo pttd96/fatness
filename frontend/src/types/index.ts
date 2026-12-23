@@ -356,3 +356,106 @@ export interface SavePlanRequest {
   exercises: SavedPlanExerciseInput[]
   metadata?: Record<string, any>
 }
+
+export type AccessRole = 'NORMAL_USER' | 'VIP_USER' | 'ADMIN'
+
+export interface AiStatusResponse {
+  feature_enabled: boolean
+  has_access: boolean
+  access_role: AccessRole
+  ai_ready: boolean
+  daily_used: number
+  daily_limit: number
+  remaining: number
+  max_turns_per_conversation: number
+  max_message_chars: number
+  max_conversations: number
+  conversation_count: number
+}
+
+export interface AiPlanDraftExercise {
+  exercise_id: string
+  exercise_name: string
+  exercise_type: ExerciseType
+  muscle_group: string | null
+  youtube_url: string | null
+  exercise_order: number
+  target_sets: number | null
+  target_reps: string | null
+  target_weight_kg: number | null
+  target_duration_minutes: number | null
+  target_distance_km: number | null
+  target_intensity: string | null
+  coaching_notes: string | null
+  superset_group: string | null
+  rest_seconds: number | null
+}
+
+export interface AiPlanDraftDay {
+  day_index: number
+  day_label: string
+  exercises: AiPlanDraftExercise[]
+}
+
+export interface AiPlanDraft {
+  name: string
+  description: string | null
+  split_type: string
+  days: AiPlanDraftDay[]
+  validation_warnings: string[]
+}
+
+export interface AiConversationSummary {
+  id: string
+  target_client_id: string | null
+  target_client_name: string | null
+  target_client_email: string | null
+  title: string
+  has_draft: boolean
+  saved_plan_id: string | null
+  user_turn_count: number
+  created_at: string
+  updated_at: string
+}
+
+export interface AiMessage {
+  id: string
+  conversation_id: string
+  role: 'user' | 'assistant'
+  content: string
+  draft_plan: AiPlanDraft | null
+  created_at: string
+}
+
+export interface AiConversationWithMessages {
+  id: string
+  target_client_id: string | null
+  target_client_name: string | null
+  target_client_email: string | null
+  title: string
+  latest_draft_plan: AiPlanDraft | null
+  saved_plan_id: string | null
+  model_used: string | null
+  user_turn_count: number
+  created_at: string
+  updated_at: string
+  messages: AiMessage[]
+}
+
+export interface AiDoneEventPayload {
+  user_message_id: string
+  assistant_message_id: string | null
+  assistant_text: string
+  daily_used: number
+  daily_limit: number
+  remaining: number
+  user_turn_count: number
+}
+
+export type AiStreamEvent =
+  | { type: 'token'; text: string }
+  | { type: 'draft_generating' }
+  | { type: 'draft_plan'; draft: AiPlanDraft }
+  | { type: 'warning'; message: string }
+  | { type: 'error'; message: string }
+  | { type: 'done'; payload: AiDoneEventPayload }

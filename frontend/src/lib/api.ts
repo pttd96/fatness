@@ -1,6 +1,11 @@
 import { supabase } from './supabase'
+import { AiSseParser } from './aiStream'
 import type {
   AddExerciseToDayRequest,
+  AiConversationSummary,
+  AiConversationWithMessages,
+  AiStatusResponse,
+  AiStreamEvent,
   BatchLogExerciseItem,
   ClientLookupResponse,
   CreatePlanRequest,
@@ -343,5 +348,87 @@ export const api = {
           method: 'DELETE',
         }
       ),
+  },
+
+  ai: {
+    status: () => apiFetch<AiStatusResponse>('/ai/status'),
+    listConversations: () => apiFetch<AiConversationSummary[]>('/ai/conversations'),
+    createConversation: (data: { target_client_id?: string | null; title?: string | null } = {}) =>
+      apiFetch<AiConversationWithMessages>('/ai/conversations', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    getConversation: (id: string) =>
+      apiFetch<AiConversationWithMessages>(`/ai/conversations/${id}`),
+    deleteConversation: (id: string) =>
+      apiFetch<void>(`/ai/conversations/${id}`, {
+        method: 'DELETE',
+      }),
+    saveDraft: (id: string, data: { name?: string | null; description?: string | null } = {}) =>
+      apiFetch<SavedPlanWithExercises>(`/ai/conversations/${id}/save`, {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    streamMessage: async (
+      conversationId: string,
+      content: string,
+      onEvent: (event: AiStreamEvent) => void,
+      signal?: AbortSignal
+    ): Promise<void> => {
+      const headers = await getAuthHeader()
+      const url = `${BACKEND_URL}/ai/conversations/${conversationId}/messages`
+
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          ...headers,
+          Accept: 'text/event-stream',
+        },
+        body: JSON.stringify({ content }),
+        signal,
+      })
+
+      if (!response.ok) {
+        let errorMessage = `Request failed with status ${response.status}`
+        try {
+          const errorJson = await response.json()
+          if (errorJson.error) errorMessage = errorJson.error
+          else if (errorJson.message) errorMessage = errorJson.message
+        } catch {
+          // Non-JSON error response
+        }
+        throw new Error(errorMessage)
+      }
+
+      if (!response.body) {
+        throw new Error('Streaming response body is unavailable')
+      }
+
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder('utf-8')
+      const parser = new AiSseParser()
+
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          const chunkText = decoder.decode(value, { stream: true })
+          for (const evt of parser.push(chunkText)) {
+            onEvent(evt)
+          }
+        }
+        const remaining = decoder.decode()
+        if (remaining) {
+          for (const evt of parser.push(remaining)) {
+            onEvent(evt)
+          }
+        }
+        for (const evt of parser.flush()) {
+          onEvent(evt)
+        }
+      } finally {
+        reader.releaseLock()
+      }
+    },
   },
 }

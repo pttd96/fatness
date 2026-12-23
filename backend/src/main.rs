@@ -21,7 +21,8 @@ mod middleware;
 mod models;
 mod services;
 
-use config::Config;
+use config::{AiConfig, Config};
+use handlers::ai::{new_active_ai_streams, ActiveAiStreams};
 use middleware::{
     auth::{new_token_cache, TokenCache},
     security::{rate_limit_middleware, security_headers_middleware, IpRateLimiter},
@@ -37,7 +38,10 @@ pub struct AppState {
     pub legacy_jwt_secret: Option<String>,
     pub gcp_project_id: Option<String>,
     pub http_client: reqwest::Client,
+    pub llm_http_client: reqwest::Client,
     pub token_cache: TokenCache,
+    pub ai_config: AiConfig,
+    pub active_ai_streams: ActiveAiStreams,
 }
 
 #[tokio::main]
@@ -73,6 +77,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .timeout(Duration::from_secs(10))
         .build()?;
 
+    let llm_http_client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(120))
+        .build()?;
+
     let allowed_origins: Vec<HeaderValue> = config
         .allowed_origins
         .iter()
@@ -86,7 +95,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         allowed_origins = ?config.allowed_origins,
         rate_limit_rpm = config.rate_limit_rpm,
         rate_limit_burst = config.rate_limit_burst,
-        "Initialized API security policy"
+        feature_ai_planner = config.ai.feature_ai_planner,
+        llm_model = %config.ai.llm_model,
+        llm_configured = config.ai.is_llm_configured(),
+        "Initialized API security and AI policy"
     );
 
     let state = AppState {
@@ -96,7 +108,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         legacy_jwt_secret: config.legacy_jwt_secret,
         gcp_project_id: config.gcp_project_id,
         http_client,
+        llm_http_client,
         token_cache: new_token_cache(),
+        ai_config: config.ai,
+        active_ai_streams: new_active_ai_streams(),
     };
 
     let cors = CorsLayer::new()
@@ -161,6 +176,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             put(handlers::logs::batch_log_exercises),
         )
         .route("/plans/generate", post(handlers::plans::generate_plan))
+        // AI Weekly Plan Builder routes (gated by FEATURE_AI_PLANNER + VIP_USER/ADMIN role)
+        .route("/ai/status", get(handlers::ai::get_ai_status))
+        .route(
+            "/ai/conversations",
+            get(handlers::ai::list_conversations).post(handlers::ai::create_conversation),
+        )
+        .route(
+            "/ai/conversations/{id}",
+            get(handlers::ai::get_conversation).delete(handlers::ai::delete_conversation),
+        )
+        .route(
+            "/ai/conversations/{id}/messages",
+            post(handlers::ai::send_message),
+        )
+        .route(
+            "/ai/conversations/{id}/save",
+            post(handlers::ai::save_conversation_draft),
+        )
         // Saved plan collection routes
         .route(
             "/saved-plans",

@@ -20,6 +20,8 @@ use crate::{
     AppState,
 };
 
+pub const AI_COACH_CREATED_BY: &str = "ai-coach@fatness.app";
+
 const VALID_SPLIT_TYPES: &[&str] = &[
     "push_pull_legs",
     "upper_lower",
@@ -306,6 +308,7 @@ pub(crate) async fn fetch_saved_plan_by_id(
                sp.share_slug, sp.forked_from_id, sp.created_by,
                CASE
                  WHEN sp.created_by IS NULL THEN NULL
+                 WHEN LOWER(sp.created_by) = 'ai-coach@fatness.app' THEN 'AI Coach'
                  ELSE COALESCE(NULLIF(TRIM(p.display_name), ''), SPLIT_PART(sp.created_by, '@', 1))
                END AS created_by_name,
                sp.metadata, sp.created_at, sp.updated_at
@@ -363,6 +366,7 @@ pub async fn list_saved_plans(
                sp.share_slug, sp.forked_from_id, sp.created_by,
                CASE
                  WHEN sp.created_by IS NULL THEN NULL
+                 WHEN LOWER(sp.created_by) = 'ai-coach@fatness.app' THEN 'AI Coach'
                  ELSE COALESCE(NULLIF(TRIM(p.display_name), ''), SPLIT_PART(sp.created_by, '@', 1))
                END AS created_by_name,
                COUNT(DISTINCT spe.day_index)::bigint AS day_count,

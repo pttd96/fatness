@@ -16,11 +16,11 @@ When the user asks you to implement, modify, or debug a feature on any page, use
 - **Workout Logging Session:**
   - File: [`frontend/src/pages/Workout.tsx`](frontend/src/pages/Workout.tsx)
   - Features: Previous/Next day switch, Set logging textarea, Target parameters, Form tutorial link.
-- **Plan Builder (Collapsible Plans Hub & Focused Editor):**
+- **Plan Builder (Collapsible Plans Hub, AI Plan Builder & Focused Editor):**
   - File: [`frontend/src/pages/PlanBuilder.tsx`](frontend/src/pages/PlanBuilder.tsx)
-  - Components: [`frontend/src/components/PlanListCard.tsx`](frontend/src/components/PlanListCard.tsx), [`frontend/src/components/PlanEditorView.tsx`](frontend/src/components/PlanEditorView.tsx), [`frontend/src/components/SharePlanModal.tsx`](frontend/src/components/SharePlanModal.tsx), [`frontend/src/components/PlanBuilderRow.tsx`](frontend/src/components/PlanBuilderRow.tsx)
-  - Helpers: [`frontend/src/lib/planBuilder.ts`](frontend/src/lib/planBuilder.ts)
-  - Features: Unified collapsible Plans List Hub (single pinned Active plan with Effective Date, `By You` / `From <Creator>` provenance labels, Saved Plans with strict 5 client / 20 coach limit, direct email Plan Sharing + notifications, Edit & Delete, Set Active & Coach Send-to-Client), Focused full-page Editor (`← Back to My Plans`, log-preserving Active+Saved sync, drag-and-drop block reordering, supersets, Roll Over to Next Week, and Coach Client deep-links `/builder?clientId=...&mode=edit|new`).
+  - Components: [`frontend/src/components/PlanListCard.tsx`](frontend/src/components/PlanListCard.tsx), [`frontend/src/components/PlanEditorView.tsx`](frontend/src/components/PlanEditorView.tsx), [`frontend/src/components/AiPlanStudio.tsx`](frontend/src/components/AiPlanStudio.tsx), [`frontend/src/components/AiPlanPreview.tsx`](frontend/src/components/AiPlanPreview.tsx), [`frontend/src/components/SharePlanModal.tsx`](frontend/src/components/SharePlanModal.tsx), [`frontend/src/components/PlanBuilderRow.tsx`](frontend/src/components/PlanBuilderRow.tsx)
+  - Helpers: [`frontend/src/lib/planBuilder.ts`](frontend/src/lib/planBuilder.ts), [`frontend/src/lib/aiStream.ts`](frontend/src/lib/aiStream.ts)
+  - Features: Unified collapsible Plans List Hub (single pinned Active plan with Effective Date, `By You` / `From <Creator>` / `From AI Coach` provenance labels, Saved Plans with strict 5 client / 20 coach limit, direct email Plan Sharing + notifications, Edit & Delete, Set Active & Coach Send-to-Client), **AI Weekly Plan Builder** (`FEATURE_AI_PLANNER=1` + `VIP_USER`/`ADMIN` in `public.user_roles`, SSE streaming chat + strict catalog-validated live plan preview + explicit Save as `From AI Coach` + Coach client-context support), Focused full-page Editor (`← Back to My Plans`, log-preserving Active+Saved sync, drag-and-drop block reordering, supersets, Roll Over to Next Week, and Coach Client deep-links `/builder?clientId=...&mode=edit|new|ai`).
 - **Exercise Catalog / Movement Library:**
   - Files: [`frontend/src/pages/ExerciseCatalog.tsx`](frontend/src/pages/ExerciseCatalog.tsx), [`frontend/src/pages/ExerciseDetail.tsx`](frontend/src/pages/ExerciseDetail.tsx) (`/exercises/:id`)
   - Components: [`frontend/src/components/ExerciseDetailModal.tsx`](frontend/src/components/ExerciseDetailModal.tsx), [`frontend/src/components/YouTubeEmbedPlayer.tsx`](frontend/src/components/YouTubeEmbedPlayer.tsx)
@@ -50,6 +50,7 @@ All backend code lives in [`backend/`](backend/):
 - **Exercise catalog endpoints:** [`backend/src/handlers/exercises.rs`](backend/src/handlers/exercises.rs)
 - **Plan & Plan Exercises endpoints:** [`backend/src/handlers/plans.rs`](backend/src/handlers/plans.rs)
 - **Saved Plan Collection & Sharing endpoints:** [`backend/src/handlers/saved_plans.rs`](backend/src/handlers/saved_plans.rs) (`/saved-plans`, `/saved-plans/{id}`, `/saved-plans/{id}/share`)
+- **AI Weekly Plan Builder endpoints & services:** [`backend/src/handlers/ai.rs`](backend/src/handlers/ai.rs) (`/ai/status`, `/ai/conversations`, `/ai/conversations/{id}`, `/ai/conversations/{id}/messages` [SSE], `/ai/conversations/{id}/save`), [`backend/src/services/ai_prompt.rs`](backend/src/services/ai_prompt.rs), [`backend/src/services/plan_generator.rs`](backend/src/services/plan_generator.rs), [`backend/src/services/exercise_matcher.rs`](backend/src/services/exercise_matcher.rs)
 - **Workout Log & Delete Planned Exercise:** [`backend/src/handlers/logs.rs`](backend/src/handlers/logs.rs)
 - **Supabase ES256 Auth Middleware:** [`backend/src/middleware/auth.rs`](backend/src/middleware/auth.rs)
 - **Data Models:** [`backend/src/models/`](backend/src/models/)
@@ -59,7 +60,14 @@ All backend code lives in [`backend/`](backend/):
 ## 🚨 Critical Agent Rules
 
 1. **NO `/api/` Prefix:** Backend routes do NOT use `/api/`. They are `/plans`, `/exercises`, `/profile`, etc.
-2. **Role-Based Permissions:** All users default to `CLIENT`. The `COACH` role is granted via manual database execution (`UPDATE public.user_profiles SET role = 'COACH' WHERE email = '...';`). Ensure `isCoach` is checked before rendering coach actions or hitting `/coach/*` endpoints.
+2. **Role-Based Permissions & AI Access Control:**
+   - All users default to `CLIENT` in `public.user_profiles.role`. The `COACH` role is granted via manual SQL (`UPDATE public.user_profiles SET role = 'COACH' WHERE email = '...';`). Ensure `isCoach` is checked before rendering coach actions or hitting `/coach/*` endpoints.
+   - AI Weekly Plan Builder is gated behind **both** the runtime feature flag `FEATURE_AI_PLANNER=1` (`0` by default) **and** `public.user_roles.role IN ('VIP_USER', 'ADMIN')` (missing rows default to `NORMAL_USER`). Grant AI access via manual SQL:
+     ```sql
+     INSERT INTO public.user_roles (user_id, role)
+     SELECT id, 'VIP_USER' FROM auth.users WHERE email = '...'
+     ON CONFLICT (user_id) DO UPDATE SET role = EXCLUDED.role, updated_at = now();
+     ```
 3. **Always Add Dark Mode Classes:** Ensure every UI element has `dark:...` Tailwind classes.
 4. **Never Wipe Workout Logs:** When updating or modifying planned exercises, keep `actual_log` and `logged_at` intact.
 5. **Pre-Commit Verification:**
