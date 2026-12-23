@@ -14,6 +14,7 @@ pub const DEFAULT_LLM_BASE_URL: &str =
     "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
 pub const DEFAULT_LLM_MODEL: &str = "gemini-4-hydrogen";
 pub const DEFAULT_LLM_FALLBACK_MODELS: &[&str] = &["gemini-3.8-flash", "gemini-3.5-flash-lite"];
+pub const DEFAULT_LLM_REASONING_EFFORT: &str = "low";
 pub const DEFAULT_AI_MAX_OUTPUT_TOKENS: u32 = 8192;
 pub const DEFAULT_AI_DAILY_LIMIT_VIP: i64 = 20;
 pub const DEFAULT_AI_DAILY_LIMIT_ADMIN: i64 = 100;
@@ -29,6 +30,7 @@ pub struct AiConfig {
     pub llm_api_key: Option<String>,
     pub llm_model: String,
     pub llm_fallback_models: Vec<String>,
+    pub llm_reasoning_effort: Option<String>,
     pub max_output_tokens: u32,
     pub daily_limit_vip: i64,
     pub daily_limit_admin: i64,
@@ -57,6 +59,21 @@ impl AiConfig {
             }
         }
         models
+    }
+}
+
+pub fn parse_reasoning_effort(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(val) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(Some(DEFAULT_LLM_REASONING_EFFORT.to_string()));
+    };
+    let lower = val.to_ascii_lowercase();
+    match lower.as_str() {
+        "default" | "unset" => Ok(None),
+        "none" | "minimal" | "low" | "medium" | "high" => Ok(Some(lower)),
+        _ => Err(format!(
+            "LLM_REASONING_EFFORT must be one of none, minimal, low, medium, high, or default (got '{}')",
+            val
+        )),
     }
 }
 
@@ -227,6 +244,10 @@ impl Config {
             &llm_model,
         );
 
+        let llm_reasoning_effort = parse_reasoning_effort(
+            env::var("LLM_REASONING_EFFORT").ok().as_deref(),
+        )?;
+
         let max_output_tokens =
             parse_positive_env("AI_MAX_OUTPUT_TOKENS", DEFAULT_AI_MAX_OUTPUT_TOKENS)?;
         let daily_limit_vip =
@@ -252,6 +273,7 @@ impl Config {
             llm_api_key,
             llm_model,
             llm_fallback_models,
+            llm_reasoning_effort,
             max_output_tokens,
             daily_limit_vip,
             daily_limit_admin,
@@ -280,7 +302,7 @@ impl Config {
 mod tests {
     use super::{
         parse_allowed_origins, parse_binary_feature_flag, parse_fallback_models,
-        DEFAULT_ALLOWED_ORIGINS, DEFAULT_LLM_MODEL,
+        parse_reasoning_effort, DEFAULT_ALLOWED_ORIGINS, DEFAULT_LLM_MODEL,
     };
 
     #[test]
@@ -342,5 +364,13 @@ mod tests {
 
         let disabled = parse_fallback_models(Some("none"), "gemini-4-hydrogen");
         assert!(disabled.is_empty());
+    }
+
+    #[test]
+    fn parses_reasoning_effort_with_low_default() {
+        assert_eq!(parse_reasoning_effort(None).unwrap().as_deref(), Some("low"));
+        assert_eq!(parse_reasoning_effort(Some("high")).unwrap().as_deref(), Some("high"));
+        assert_eq!(parse_reasoning_effort(Some("default")).unwrap(), None);
+        assert!(parse_reasoning_effort(Some("turbo")).is_err());
     }
 }

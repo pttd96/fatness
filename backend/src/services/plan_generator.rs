@@ -3,7 +3,7 @@
 //!   - Dedicated structured-output JSON plan generation (`response_format: json_schema` with
 //!     automatic `json_object` fallback and `finish_reason == "length"` truncation detection)
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -214,6 +214,8 @@ struct ChatCompletionRequest<'a> {
     max_tokens: u32,
     temperature: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     response_format: Option<Value>,
 }
 
@@ -362,28 +364,57 @@ pub async fn stream_chat_completion(
 ) -> Result<StreamCompletionOutcome, AppError> {
     let api_key = require_api_key(ai_config)?;
     let candidates = ai_config.candidate_models();
+    let started_at = Instant::now();
 
     let mut selected_response: Option<(String, reqwest::Response)> = None;
     let mut last_error: Option<AppError> = None;
 
     for (idx, model) in candidates.iter().enumerate() {
         let has_more = idx + 1 < candidates.len();
-        let payload = ChatCompletionRequest {
-            model,
-            messages,
-            stream: true,
-            max_tokens: ai_config.max_output_tokens,
-            temperature: 0.4,
-            response_format: None,
-        };
+        let mut reasoning_effort = ai_config.llm_reasoning_effort.as_deref();
 
-        let resp_res = http_client
+        let mut resp_res = http_client
             .post(&ai_config.llm_base_url)
             .bearer_auth(api_key)
             .header(reqwest::header::ACCEPT, "text/event-stream")
-            .json(&payload)
+            .json(&ChatCompletionRequest {
+                model,
+                messages,
+                stream: true,
+                max_tokens: ai_config.max_output_tokens,
+                temperature: 0.4,
+                reasoning_effort,
+                response_format: None,
+            })
             .send()
             .await;
+
+        // If a model does not accept `reasoning_effort`, retry immediately without it.
+        if let Ok(ref resp) = resp_res {
+            if resp.status().as_u16() == 400 && reasoning_effort.is_some() {
+                tracing::warn!(
+                    model = %model,
+                    effort = ?reasoning_effort,
+                    "Model rejected reasoning_effort on chat stream; retrying without reasoning_effort"
+                );
+                reasoning_effort = None;
+                resp_res = http_client
+                    .post(&ai_config.llm_base_url)
+                    .bearer_auth(api_key)
+                    .header(reqwest::header::ACCEPT, "text/event-stream")
+                    .json(&ChatCompletionRequest {
+                        model,
+                        messages,
+                        stream: true,
+                        max_tokens: ai_config.max_output_tokens,
+                        temperature: 0.4,
+                        reasoning_effort,
+                        response_format: None,
+                    })
+                    .send()
+                    .await;
+            }
+        }
 
         match resp_res {
             Ok(resp) if resp.status().is_success() => {
@@ -510,6 +541,14 @@ pub async fn stream_chat_completion(
         let _ = tx.send(evt).await;
     }
 
+    tracing::info!(
+        model = %model_used,
+        elapsed_ms = started_at.elapsed().as_millis() as u64,
+        prompt_tokens = ?usage.prompt_tokens,
+        completion_tokens = ?usage.completion_tokens,
+        "Completed AI chat stream"
+    );
+
     Ok(StreamCompletionOutcome {
         split,
         usage,
@@ -523,6 +562,7 @@ async fn send_structured_request(
     api_key: &str,
     model: &str,
     max_output_tokens: u32,
+    reasoning_effort: Option<&str>,
     messages: &[LlmChatMessage],
     response_format: Value,
 ) -> Result<reqwest::Response, AppError> {
@@ -532,6 +572,7 @@ async fn send_structured_request(
         stream: false,
         max_tokens: max_output_tokens,
         temperature: 0.1,
+        reasoning_effort,
         response_format: Some(response_format),
     };
 
@@ -560,6 +601,7 @@ pub async fn generate_structured_plan_json(
 ) -> Result<StructuredPlanOutcome, AppError> {
     let api_key = require_api_key(ai_config)?;
     let candidates = ai_config.candidate_models();
+    let started_at = Instant::now();
 
     let mut selected: Option<(String, reqwest::Response)> = None;
     let mut last_error: Option<AppError> = None;
@@ -573,6 +615,7 @@ pub async fn generate_structured_plan_json(
             api_key,
             model,
             ai_config.max_output_tokens,
+            ai_config.llm_reasoning_effort.as_deref(),
             messages,
             weekly_plan_response_format_schema(),
         )
@@ -590,13 +633,13 @@ pub async fn generate_structured_plan_json(
             }
         };
 
-        // Automatic portability fallback if an upstream model rejects `json_schema` with 400
+        // Automatic portability fallback if an upstream model rejects `json_schema` or `reasoning_effort` with 400
         if response.status().as_u16() == 400 {
             let first_err = response.text().await.unwrap_or_default();
             tracing::warn!(
                 model = %model,
                 body = %first_err.chars().take(400).collect::<String>(),
-                "Upstream rejected json_schema response_format; retrying with json_object"
+                "Upstream rejected json_schema/reasoning_effort; retrying with json_object and default effort"
             );
             match send_structured_request(
                 http_client,
@@ -604,6 +647,7 @@ pub async fn generate_structured_plan_json(
                 api_key,
                 model,
                 ai_config.max_output_tokens,
+                None,
                 messages,
                 json!({ "type": "json_object" }),
             )
@@ -685,6 +729,14 @@ pub async fn generate_structured_plan_json(
         prompt_tokens: parsed.usage.as_ref().and_then(|u| u.prompt_tokens),
         completion_tokens: parsed.usage.as_ref().and_then(|u| u.completion_tokens),
     };
+
+    tracing::info!(
+        model = %model_used,
+        elapsed_ms = started_at.elapsed().as_millis() as u64,
+        prompt_tokens = ?usage.prompt_tokens,
+        completion_tokens = ?usage.completion_tokens,
+        "Completed structured AI plan generation"
+    );
 
     Ok(StructuredPlanOutcome {
         raw_json,
