@@ -450,10 +450,21 @@ export interface AiDoneEventPayload {
   daily_limit: number
   remaining: number
   user_turn_count: number
+  plan_ready?: boolean
+}
+
+export interface AiGeneratePlanResponse {
+  draft: AiPlanDraft
+  message: AiMessage
+  daily_used: number
+  daily_limit: number
+  remaining: number
+  user_turn_count: number
 }
 
 export type AiStreamEvent =
   | { type: 'token'; text: string }
+  | { type: 'plan_ready' }
   | { type: 'draft_generating' }
   | { type: 'draft_plan'; draft: AiPlanDraft }
   | { type: 'warning'; message: string }

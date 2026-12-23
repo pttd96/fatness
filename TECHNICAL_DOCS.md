@@ -188,7 +188,8 @@ All routes are registered in [`backend/src/main.rs`](file:///Users/admin/code/fa
 | `POST` | `/ai/conversations` | `create_conversation` | [`handlers/ai.rs`](backend/src/handlers/ai.rs) | Create AI conversation (optional `target_client_id` for `COACH`) | Yes (`VIP_USER`/`ADMIN` + flag) |
 | `GET` | `/ai/conversations/{id}` | `get_conversation` | [`handlers/ai.rs`](backend/src/handlers/ai.rs) | Get conversation messages and latest validated plan draft | Yes (`VIP_USER`/`ADMIN` + flag) |
 | `DELETE` | `/ai/conversations/{id}` | `delete_conversation` | [`handlers/ai.rs`](backend/src/handlers/ai.rs) | Delete conversation and its messages | Yes (`VIP_USER`/`ADMIN` + flag) |
-| `POST` | `/ai/conversations/{id}/messages` | `send_message` | [`handlers/ai.rs`](backend/src/handlers/ai.rs) | Persist user turn & stream Gemini SSE response + validated `<plan_json>` draft | Yes (`VIP_USER`/`ADMIN` + flag) |
+| `POST` | `/ai/conversations/{id}/messages` | `send_message` | [`handlers/ai.rs`](backend/src/handlers/ai.rs) | Persist user turn & stream conversational SSE response (`<ready_for_plan/>`) or auto-dispatch structured plan on confirmation | Yes (`VIP_USER`/`ADMIN` + flag) |
+| `POST` | `/ai/conversations/{id}/generate-plan` | `generate_conversation_plan` | [`handlers/ai.rs`](backend/src/handlers/ai.rs) | Step 2 dedicated JSON-only structured output (`response_format: json_schema`) compiled & validated strictly against `exercises` | Yes (`VIP_USER`/`ADMIN` + flag) |
 | `POST` | `/ai/conversations/{id}/save` | `save_conversation_draft` | [`handlers/ai.rs`](backend/src/handlers/ai.rs) | Explicitly save latest AI draft into `saved_plans` as `From AI Coach` | Yes (`VIP_USER`/`ADMIN` + flag) |
 
 ---

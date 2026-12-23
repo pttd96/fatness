@@ -4,6 +4,7 @@ import type {
   AddExerciseToDayRequest,
   AiConversationSummary,
   AiConversationWithMessages,
+  AiGeneratePlanResponse,
   AiStatusResponse,
   AiStreamEvent,
   BatchLogExerciseItem,
@@ -363,6 +364,10 @@ export const api = {
     deleteConversation: (id: string) =>
       apiFetch<void>(`/ai/conversations/${id}`, {
         method: 'DELETE',
+      }),
+    generatePlan: (id: string) =>
+      apiFetch<AiGeneratePlanResponse>(`/ai/conversations/${id}/generate-plan`, {
+        method: 'POST',
       }),
     saveDraft: (id: string, data: { name?: string | null; description?: string | null } = {}) =>
       apiFetch<SavedPlanWithExercises>(`/ai/conversations/${id}/save`, {

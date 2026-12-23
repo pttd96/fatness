@@ -30,17 +30,21 @@ use crate::{
     models::{
         ai::{
             AccessRole, AiConversationRow, AiConversationSummary, AiConversationWithMessages,
-            AiMessageRow, AiPlanDraft, AiStatusResponse, CreateAiConversationRequest,
-            SaveAiDraftRequest, SendAiMessageRequest,
+            AiGeneratePlanResponse, AiMessageRow, AiPlanDraft, AiStatusResponse,
+            CreateAiConversationRequest, SaveAiDraftRequest, SendAiMessageRequest,
         },
         exercise::Exercise,
         profile::UserProfile,
         saved_plan::{SavePlanExerciseInput, SavePlanRequest, SavedPlanWithExercises},
     },
     services::{
-        ai_prompt::build_llm_messages,
+        ai_prompt::{
+            build_llm_messages, build_structured_plan_messages, is_plan_generation_confirmation,
+        },
         exercise_matcher::validate_and_enrich_draft,
-        plan_generator::{stream_chat_completion, StreamEventOut},
+        plan_generator::{
+            generate_structured_plan_json, stream_chat_completion, StreamEventOut,
+        },
     },
     AppState,
 };
@@ -579,13 +583,27 @@ pub async fn send_message(
         .as_ref()
         .and_then(|v| serde_json::from_value::<AiPlanDraft>(v.clone()).ok());
 
-    let llm_messages = build_llm_messages(
-        target_profile.as_ref(),
-        conv.target_client_id.is_some(),
-        &catalog,
-        &history,
-        existing_draft.as_ref(),
-    );
+    let has_prior_assistant_reply = history.iter().any(|m| m.role == "assistant");
+    let trigger_structured_step =
+        has_prior_assistant_reply && is_plan_generation_confirmation(content);
+
+    let llm_messages = if trigger_structured_step {
+        build_structured_plan_messages(
+            target_profile.as_ref(),
+            conv.target_client_id.is_some(),
+            &catalog,
+            &history,
+            existing_draft.as_ref(),
+        )
+    } else {
+        build_llm_messages(
+            target_profile.as_ref(),
+            conv.target_client_id.is_some(),
+            &catalog,
+            &history,
+            existing_draft.as_ref(),
+        )
+    };
 
     // 6. Spawn streaming task emitting SSE events
     let (sse_tx, sse_rx) = mpsc::channel::<Result<Event, Infallible>>(64);
@@ -601,6 +619,128 @@ pub async fn send_message(
         // Hold concurrency guard until the full LLM turn + DB persistence finishes
         let _guard = stream_guard;
 
+        if trigger_structured_step {
+            let _ = sse_tx
+                .send(sse_event("draft_generating", json!({ "status": "building_preview" })))
+                .await;
+
+            match generate_structured_plan_json(&llm_http_client, &ai_config, &llm_messages).await {
+                Ok(outcome) => match validate_and_enrich_draft(&outcome.raw_json, &catalog) {
+                    Ok(draft) => {
+                        let assistant_text = format!(
+                            "I've generated your structured weekly plan preview (\"{}\") on the right. Review the days and targets, ask for any tweaks, or click **Save to My Plans** when you're ready!",
+                            draft.name
+                        );
+                        let draft_json_val = serde_json::to_value(&draft).ok();
+
+                        let saved_assistant = sqlx::query_as::<_, AiMessageRow>(
+                            r#"
+                            INSERT INTO public.ai_messages (
+                                conversation_id, user_id, role, content, draft_plan,
+                                prompt_tokens, completion_tokens, created_at
+                            )
+                            VALUES ($1, $2, 'assistant', $3, $4, $5, $6, now())
+                            RETURNING id, conversation_id, role, content, draft_plan, created_at
+                            "#,
+                        )
+                        .bind(conversation_id)
+                        .bind(user_id)
+                        .bind(&assistant_text)
+                        .bind(&draft_json_val)
+                        .bind(outcome.usage.prompt_tokens)
+                        .bind(outcome.usage.completion_tokens)
+                        .fetch_one(&db)
+                        .await;
+
+                        let next_title = if !is_for_client {
+                            Some(draft.name.clone())
+                        } else {
+                            None
+                        };
+                        let _ = sqlx::query(
+                            r#"
+                            UPDATE public.ai_conversations
+                            SET latest_draft_plan = $1,
+                                model_used = $2,
+                                title = COALESCE($3, title),
+                                updated_at = now()
+                            WHERE id = $4
+                            "#,
+                        )
+                        .bind(&draft_json_val)
+                        .bind(&ai_config.llm_model)
+                        .bind(next_title)
+                        .bind(conversation_id)
+                        .execute(&db)
+                        .await;
+
+                        let _ = sse_tx
+                            .send(sse_event("token", json!({ "text": assistant_text })))
+                            .await;
+                        let _ = sse_tx
+                            .send(sse_event("draft_plan", json!({ "draft": draft })))
+                            .await;
+
+                        let assistant_msg_id = saved_assistant.ok().map(|m| m.id);
+                        let _ = sse_tx
+                            .send(sse_event(
+                                "done",
+                                json!({
+                                    "user_message_id": user_msg.id,
+                                    "assistant_message_id": assistant_msg_id,
+                                    "assistant_text": assistant_text,
+                                    "daily_used": new_daily_used,
+                                    "daily_limit": user_daily_limit,
+                                    "remaining": (user_daily_limit - new_daily_used).max(0),
+                                    "user_turn_count": new_turn_count,
+                                    "plan_ready": false,
+                                }),
+                            ))
+                            .await;
+                    }
+                    Err(err_msg) => {
+                        let tail: String = outcome
+                            .raw_json
+                            .chars()
+                            .rev()
+                            .take(240)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect();
+                        tracing::warn!(
+                            conversation_id = %conversation_id,
+                            error = %err_msg,
+                            raw_json_len = outcome.raw_json.len(),
+                            raw_json_tail = %tail,
+                            "Structured plan JSON failed catalog validation"
+                        );
+                        let _ = sse_tx
+                            .send(sse_event(
+                                "error",
+                                json!({
+                                    "message": "The structured plan could not be validated against the exercise catalog. Please click Generate Plan Preview to retry or ask to adjust the exercises."
+                                }),
+                            ))
+                            .await;
+                    }
+                },
+                Err(err) => {
+                    let message = match &err {
+                        AppError::TooManyRequests(m)
+                        | AppError::ServiceUnavailable(m)
+                        | AppError::BadRequest(m) => m.clone(),
+                        _ => "Something went wrong while generating the structured plan preview."
+                            .to_string(),
+                    };
+                    let _ = sse_tx
+                        .send(sse_event("error", json!({ "message": message })))
+                        .await;
+                }
+            }
+            return;
+        }
+
         let (chunk_tx, mut chunk_rx) = mpsc::channel::<StreamEventOut>(64);
         let sse_tx_forward = sse_tx.clone();
         let forward_task = tokio::spawn(async move {
@@ -610,6 +750,7 @@ pub async fn send_message(
                     StreamEventOut::DraftStarted => {
                         sse_event("draft_generating", json!({ "status": "building_preview" }))
                     }
+                    StreamEventOut::PlanReady => sse_event("plan_ready", json!({ "ready": true })),
                 };
                 if sse_tx_forward.send(outbound).await.is_err() {
                     break;
@@ -633,13 +774,23 @@ pub async fn send_message(
                             validated_draft = Some(draft);
                         }
                         Err(err_msg) => {
+                            let tail: String = raw_json
+                                .chars()
+                                .rev()
+                                .take(240)
+                                .collect::<Vec<_>>()
+                                .into_iter()
+                                .rev()
+                                .collect();
                             tracing::warn!(
                                 conversation_id = %conversation_id,
                                 error = %err_msg,
+                                raw_json_len = raw_json.len(),
+                                raw_json_tail = %tail,
                                 "LLM emitted unparseable or invalid plan_json"
                             );
                             draft_warning = Some(
-                                "The AI tried to update the plan preview, but the structured plan could not be validated against the exercise catalog. Ask it to regenerate the plan."
+                                "Click 'Generate Plan Preview' to compile the agreed plan into a validated preview."
                                     .to_string(),
                             );
                         }
@@ -734,6 +885,7 @@ pub async fn send_message(
                             "daily_limit": user_daily_limit,
                             "remaining": (user_daily_limit - new_daily_used).max(0),
                             "user_turn_count": new_turn_count,
+                            "plan_ready": outcome.split.plan_ready,
                         }),
                     ))
                     .await;
@@ -765,6 +917,219 @@ pub async fn send_message(
         HeaderValue::from_static("no"),
     );
     Ok(response)
+}
+
+/// `POST /ai/conversations/{id}/generate-plan` — Step 2 dedicated JSON-only structured output
+/// endpoint using `response_format: json_schema` and strict catalog validation.
+pub async fn generate_conversation_plan(
+    ai_user: AiAccessUser,
+    State(state): State<AppState>,
+    Path(conversation_id): Path<Uuid>,
+) -> Result<Json<AiGeneratePlanResponse>, AppError> {
+    if !state.ai_config.is_llm_configured() {
+        return Err(AppError::ServiceUnavailable(
+            "AI Plan Builder is enabled, but LLM_API_KEY is not configured on the server."
+                .to_string(),
+        ));
+    }
+
+    let _stream_guard =
+        ActiveStreamGuard::try_acquire(state.active_ai_streams.clone(), ai_user.auth.user_id)?;
+
+    let conv = sqlx::query_as::<_, AiConversationRow>(
+        r#"
+        SELECT id, user_id, target_client_id, title, latest_draft_plan, saved_plan_id,
+               model_used, created_at, updated_at
+        FROM public.ai_conversations
+        WHERE id = $1 AND user_id = $2
+        "#,
+    )
+    .bind(conversation_id)
+    .bind(ai_user.auth.user_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::NotFound(format!("AI conversation {} not found", conversation_id)))?;
+
+    let history = sqlx::query_as::<_, AiMessageRow>(
+        r#"
+        SELECT id, conversation_id, role, content, draft_plan, created_at
+        FROM public.ai_messages
+        WHERE conversation_id = $1 AND user_id = $2
+        ORDER BY created_at ASC
+        "#,
+    )
+    .bind(conversation_id)
+    .bind(ai_user.auth.user_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    if history.is_empty() {
+        return Err(AppError::BadRequest(
+            "Start discussing your goals in the chat first before generating a plan preview."
+                .to_string(),
+        ));
+    }
+
+    let existing_turns = history.iter().filter(|m| m.role == "user").count() as i64;
+    if existing_turns >= state.ai_config.max_turns_per_conversation {
+        return Err(AppError::TooManyRequests(format!(
+            "This conversation has reached the {} message limit. Save your plan or start a new chat.",
+            state.ai_config.max_turns_per_conversation
+        )));
+    }
+
+    let user_daily_limit = daily_limit_for_access_role(&state.ai_config, ai_user.access_role);
+    let user_daily_used = count_user_daily_messages(&state.db, ai_user.auth.user_id).await?;
+    if user_daily_used >= user_daily_limit {
+        return Err(AppError::TooManyRequests(format!(
+            "Daily AI message limit reached ({}/{}). Your quota resets at 00:00 UTC.",
+            user_daily_used, user_daily_limit
+        )));
+    }
+
+    let global_daily_used = count_global_daily_messages(&state.db).await?;
+    if global_daily_used >= state.ai_config.global_daily_limit {
+        return Err(AppError::TooManyRequests(
+            "AI Plan Builder has reached today's global capacity limit. Please try again tomorrow."
+                .to_string(),
+        ));
+    }
+
+    let target_user_id = conv.target_client_id.unwrap_or(ai_user.auth.user_id);
+    let target_profile = sqlx::query_as::<_, UserProfile>(
+        r#"
+        SELECT id, user_id, email, role, display_name, fitness_level, goal, split_type,
+               training_days_per_week, height_cm, weight_kg, age, biological_sex,
+               coach_by, preferences, created_at, updated_at
+        FROM public.user_profiles
+        WHERE user_id = $1
+        "#,
+    )
+    .bind(target_user_id)
+    .fetch_optional(&state.db)
+    .await?;
+
+    let catalog = sqlx::query_as::<_, Exercise>(
+        r#"
+        SELECT id, name, exercise_type, muscle_group, description, notes, youtube_url, metadata, created_at
+        FROM public.exercises
+        ORDER BY exercise_type ASC, muscle_group ASC NULLS LAST, name ASC
+        "#,
+    )
+    .fetch_all(&state.db)
+    .await?;
+
+    let existing_draft = conv
+        .latest_draft_plan
+        .as_ref()
+        .and_then(|v| serde_json::from_value::<AiPlanDraft>(v.clone()).ok());
+
+    let llm_messages = build_structured_plan_messages(
+        target_profile.as_ref(),
+        conv.target_client_id.is_some(),
+        &catalog,
+        &history,
+        existing_draft.as_ref(),
+    );
+
+    // Record user confirmation turn for quota accounting
+    sqlx::query(
+        r#"
+        INSERT INTO public.ai_messages (conversation_id, user_id, role, content, created_at)
+        VALUES ($1, $2, 'user', 'Generate structured weekly plan preview.', now())
+        "#,
+    )
+    .bind(conversation_id)
+    .bind(ai_user.auth.user_id)
+    .execute(&state.db)
+    .await?;
+
+    let outcome =
+        generate_structured_plan_json(&state.llm_http_client, &state.ai_config, &llm_messages)
+            .await?;
+
+    let draft = validate_and_enrich_draft(&outcome.raw_json, &catalog).map_err(|err_msg| {
+        let tail: String = outcome
+            .raw_json
+            .chars()
+            .rev()
+            .take(240)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        tracing::warn!(
+            conversation_id = %conversation_id,
+            error = %err_msg,
+            raw_json_len = outcome.raw_json.len(),
+            raw_json_tail = %tail,
+            "Structured plan endpoint output failed validation"
+        );
+        AppError::BadRequest(
+            "The AI's structured plan could not be validated against the exercise catalog. Please try again or ask to adjust the exercises."
+                .to_string(),
+        )
+    })?;
+
+    let assistant_text = format!(
+        "I've generated your structured weekly plan preview (\"{}\") on the right. Review the days and targets, ask for any tweaks, or click Save to My Plans when you're ready!",
+        draft.name
+    );
+    let draft_json_val = serde_json::to_value(&draft).ok();
+
+    let message = sqlx::query_as::<_, AiMessageRow>(
+        r#"
+        INSERT INTO public.ai_messages (
+            conversation_id, user_id, role, content, draft_plan,
+            prompt_tokens, completion_tokens, created_at
+        )
+        VALUES ($1, $2, 'assistant', $3, $4, $5, $6, now())
+        RETURNING id, conversation_id, role, content, draft_plan, created_at
+        "#,
+    )
+    .bind(conversation_id)
+    .bind(ai_user.auth.user_id)
+    .bind(&assistant_text)
+    .bind(&draft_json_val)
+    .bind(outcome.usage.prompt_tokens)
+    .bind(outcome.usage.completion_tokens)
+    .fetch_one(&state.db)
+    .await?;
+
+    let next_title = if conv.target_client_id.is_none() {
+        Some(draft.name.clone())
+    } else {
+        None
+    };
+
+    sqlx::query(
+        r#"
+        UPDATE public.ai_conversations
+        SET latest_draft_plan = $1,
+            model_used = $2,
+            title = COALESCE($3, title),
+            updated_at = now()
+        WHERE id = $4
+        "#,
+    )
+    .bind(&draft_json_val)
+    .bind(&state.ai_config.llm_model)
+    .bind(next_title)
+    .bind(conversation_id)
+    .execute(&state.db)
+    .await?;
+
+    let new_daily_used = user_daily_used + 1;
+    let new_turn_count = existing_turns + 1;
+
+    Ok(Json(AiGeneratePlanResponse {
+        draft,
+        message,
+        daily_used: new_daily_used,
+        daily_limit: user_daily_limit,
+        remaining: (user_daily_limit - new_daily_used).max(0),
+        user_turn_count: new_turn_count,
+    }))
 }
 
 /// `POST /ai/conversations/{id}/save` — Explicitly saves the conversation's latest validated draft

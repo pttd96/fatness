@@ -40,20 +40,21 @@ const MAX_TARGET_DISTANCE_KM: f32 = 200.0;
 #[derive(Debug, Deserialize)]
 struct RawAiPlanDraft {
     #[serde(default)]
-    name: Option<String>,
+    name: Option<Value>,
     #[serde(default)]
-    description: Option<String>,
+    description: Option<Value>,
     #[serde(default)]
-    split_type: Option<String>,
+    split_type: Option<Value>,
     #[serde(default)]
     days: Vec<RawAiPlanDraftDay>,
 }
 
 #[derive(Debug, Deserialize)]
 struct RawAiPlanDraftDay {
-    day_index: i32,
     #[serde(default)]
-    day_label: Option<String>,
+    day_index: Option<Value>,
+    #[serde(default)]
+    day_label: Option<Value>,
     #[serde(default)]
     exercises: Vec<RawAiPlanDraftExercise>,
 }
@@ -61,27 +62,27 @@ struct RawAiPlanDraftDay {
 #[derive(Debug, Deserialize)]
 struct RawAiPlanDraftExercise {
     #[serde(default)]
-    exercise_id: Option<String>,
+    exercise_id: Option<Value>,
     #[serde(default)]
-    exercise_name: Option<String>,
+    exercise_name: Option<Value>,
     #[serde(default)]
-    target_sets: Option<i32>,
+    target_sets: Option<Value>,
     #[serde(default)]
     target_reps: Option<Value>,
     #[serde(default)]
-    target_weight_kg: Option<f32>,
+    target_weight_kg: Option<Value>,
     #[serde(default)]
-    target_duration_minutes: Option<i32>,
+    target_duration_minutes: Option<Value>,
     #[serde(default)]
-    target_distance_km: Option<f32>,
+    target_distance_km: Option<Value>,
     #[serde(default)]
-    target_intensity: Option<String>,
+    target_intensity: Option<Value>,
     #[serde(default)]
-    coaching_notes: Option<String>,
+    coaching_notes: Option<Value>,
     #[serde(default)]
-    superset_group: Option<String>,
+    superset_group: Option<Value>,
     #[serde(default)]
-    rest_seconds: Option<i32>,
+    rest_seconds: Option<Value>,
 }
 
 fn truncate_chars(input: &str, max_chars: usize) -> String {
@@ -93,17 +94,65 @@ fn truncate_chars(input: &str, max_chars: usize) -> String {
     }
 }
 
-fn clean_opt_string(input: Option<&str>, max_chars: usize) -> Option<String> {
-    input
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| truncate_chars(s, max_chars))
+fn parse_opt_string(val: Option<&Value>, max_chars: usize) -> Option<String> {
+    match val? {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(truncate_chars(trimmed, max_chars))
+            }
+        }
+        Value::Number(n) => Some(truncate_chars(&n.to_string(), max_chars)),
+        _ => None,
+    }
 }
 
-fn parse_reps_value(val: Option<&Value>) -> Option<String> {
+/// Extracts the first numeric token from a string (e.g. `"60-90s"` -> `60.0`, `"12.5 kg"` -> `12.5`).
+/// Returns `None` for non-numeric strings like `"bodyweight"` or `"N/A"`.
+fn extract_first_number(s: &str) -> Option<f64> {
+    let mut num_buf = String::new();
+    let mut started = false;
+    let mut seen_dot = false;
+
+    for ch in s.chars() {
+        if !started {
+            if ch.is_ascii_digit() || ch == '-' {
+                num_buf.push(ch);
+                started = true;
+            }
+        } else if ch.is_ascii_digit() {
+            num_buf.push(ch);
+        } else if ch == '.' && !seen_dot {
+            num_buf.push(ch);
+            seen_dot = true;
+        } else {
+            break;
+        }
+    }
+
+    if num_buf.is_empty() || num_buf == "-" || num_buf == "." {
+        return None;
+    }
+    num_buf.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+fn parse_opt_i32(val: Option<&Value>) -> Option<i32> {
     match val? {
-        Value::String(s) => clean_opt_string(Some(s), MAX_TARGET_REPS_LEN),
-        Value::Number(n) => Some(truncate_chars(&n.to_string(), MAX_TARGET_REPS_LEN)),
+        Value::Number(n) => n
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .or_else(|| n.as_f64().filter(|v| v.is_finite()).map(|v| v.round() as i32)),
+        Value::String(s) => extract_first_number(s).map(|v| v.round() as i32),
+        _ => None,
+    }
+}
+
+fn parse_opt_f32(val: Option<&Value>) -> Option<f32> {
+    match val? {
+        Value::Number(n) => n.as_f64().filter(|v| v.is_finite()).map(|v| v as f32),
+        Value::String(s) => extract_first_number(s).map(|v| v as f32),
         _ => None,
     }
 }
@@ -150,19 +199,19 @@ fn resolve_catalog_exercise<'a>(
     by_exact_lower: &HashMap<String, &'a Exercise>,
     by_normalized: &HashMap<String, &'a Exercise>,
 ) -> Option<&'a Exercise> {
-    if let Some(raw_id) = raw.exercise_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(uuid) = Uuid::parse_str(raw_id) {
+    if let Some(raw_id) = parse_opt_string(raw.exercise_id.as_ref(), 64) {
+        if let Ok(uuid) = Uuid::parse_str(&raw_id) {
             if let Some(found) = by_id.get(&uuid) {
                 return Some(*found);
             }
         }
     }
 
-    if let Some(name) = raw.exercise_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(name) = parse_opt_string(raw.exercise_name.as_ref(), 120) {
         if let Some(found) = by_exact_lower.get(&name.to_ascii_lowercase()) {
             return Some(*found);
         }
-        let norm = normalize_exercise_name(name);
+        let norm = normalize_exercise_name(&name);
         if !norm.is_empty() {
             if let Some(found) = by_normalized.get(&norm) {
                 return Some(*found);
@@ -202,36 +251,35 @@ pub fn validate_and_enrich_draft(
         }
     }
 
-    let split_type = parsed
-        .split_type
-        .as_deref()
-        .map(|s| s.trim().to_ascii_lowercase())
+    let split_type = parse_opt_string(parsed.split_type.as_ref(), 40)
+        .map(|s| s.to_ascii_lowercase())
         .filter(|s| VALID_SPLIT_TYPES.contains(&s.as_str()))
         .unwrap_or_else(|| "custom".to_string());
 
-    let name = clean_opt_string(parsed.name.as_deref(), MAX_SAVED_PLAN_NAME_LEN)
+    let name = parse_opt_string(parsed.name.as_ref(), MAX_SAVED_PLAN_NAME_LEN)
         .unwrap_or_else(|| "AI Weekly Plan".to_string());
-    let description = clean_opt_string(parsed.description.as_deref(), MAX_SAVED_PLAN_DESCRIPTION_LEN);
+    let description = parse_opt_string(parsed.description.as_ref(), MAX_SAVED_PLAN_DESCRIPTION_LEN);
 
     let mut warnings: Vec<String> = Vec::new();
     let mut days_map: BTreeMap<i32, (String, Vec<AiPlanDraftExercise>)> = BTreeMap::new();
     let mut total_exercises = 0usize;
     let mut truncated_total = false;
 
-    for raw_day in parsed.days {
-        if !(1..=7).contains(&raw_day.day_index) {
+    for (raw_idx, raw_day) in parsed.days.into_iter().enumerate() {
+        let day_index = parse_opt_i32(raw_day.day_index.as_ref()).unwrap_or((raw_idx + 1) as i32);
+        if !(1..=7).contains(&day_index) {
             warnings.push(format!(
                 "Skipped invalid day_index {} (must be between 1 and 7).",
-                raw_day.day_index
+                day_index
             ));
             continue;
         }
 
-        let day_label = clean_opt_string(raw_day.day_label.as_deref(), MAX_DAY_LABEL_LEN)
-            .unwrap_or_else(|| format!("Day {}", raw_day.day_index));
+        let day_label = parse_opt_string(raw_day.day_label.as_ref(), MAX_DAY_LABEL_LEN)
+            .unwrap_or_else(|| format!("Day {}", day_index));
 
         let entry = days_map
-            .entry(raw_day.day_index)
+            .entry(day_index)
             .or_insert_with(|| (day_label.clone(), Vec::new()));
 
         for raw_ex in raw_day.exercises {
@@ -243,11 +291,8 @@ pub fn validate_and_enrich_draft(
             let Some(catalog_ex) =
                 resolve_catalog_exercise(&raw_ex, &by_id, &by_exact_lower, &by_normalized)
             else {
-                let label = raw_ex
-                    .exercise_name
-                    .as_deref()
-                    .or(raw_ex.exercise_id.as_deref())
-                    .map(|s| truncate_chars(s, 60))
+                let label = parse_opt_string(raw_ex.exercise_name.as_ref(), 60)
+                    .or_else(|| parse_opt_string(raw_ex.exercise_id.as_ref(), 60))
                     .unwrap_or_else(|| "unknown exercise".to_string());
                 warnings.push(format!(
                     "Removed '{}' because it is not in the app's exercise catalog.",
@@ -266,36 +311,36 @@ pub fn validate_and_enrich_draft(
                 target_distance_km,
                 target_intensity,
             ) = if is_cardio {
-                let dur = raw_ex
-                    .target_duration_minutes
+                let dur = parse_opt_i32(raw_ex.target_duration_minutes.as_ref())
                     .map(|d| d.clamp(1, MAX_TARGET_DURATION_MIN))
                     .or(Some(20));
-                let dist = raw_ex
-                    .target_distance_km
+                let dist = parse_opt_f32(raw_ex.target_distance_km.as_ref())
                     .filter(|v| v.is_finite() && *v >= 0.0)
                     .map(|v| v.min(MAX_TARGET_DISTANCE_KM));
                 let intensity =
-                    clean_opt_string(raw_ex.target_intensity.as_deref(), MAX_TARGET_INTENSITY_LEN);
+                    parse_opt_string(raw_ex.target_intensity.as_ref(), MAX_TARGET_INTENSITY_LEN);
                 (None, None, None, dur, dist, intensity)
             } else {
-                let sets = Some(raw_ex.target_sets.unwrap_or(3).clamp(1, MAX_TARGET_SETS));
-                let reps = parse_reps_value(raw_ex.target_reps.as_ref())
+                let sets = Some(
+                    parse_opt_i32(raw_ex.target_sets.as_ref())
+                        .unwrap_or(3)
+                        .clamp(1, MAX_TARGET_SETS),
+                );
+                let reps = parse_opt_string(raw_ex.target_reps.as_ref(), MAX_TARGET_REPS_LEN)
                     .unwrap_or_else(|| "8-10".to_string());
-                let weight = raw_ex
-                    .target_weight_kg
+                let weight = parse_opt_f32(raw_ex.target_weight_kg.as_ref())
                     .filter(|v| v.is_finite() && *v >= 0.0)
                     .map(|v| v.min(MAX_TARGET_WEIGHT_KG))
                     .or(Some(0.0));
                 (sets, Some(reps), weight, None, None, None)
             };
 
-            let rest_seconds = raw_ex
-                .rest_seconds
+            let rest_seconds = parse_opt_i32(raw_ex.rest_seconds.as_ref())
                 .map(|s| s.clamp(0, MAX_REST_SECONDS));
             let superset_group =
-                clean_opt_string(raw_ex.superset_group.as_deref(), MAX_SUPERSET_GROUP_LEN);
+                parse_opt_string(raw_ex.superset_group.as_ref(), MAX_SUPERSET_GROUP_LEN);
             let coaching_notes =
-                clean_opt_string(raw_ex.coaching_notes.as_deref(), MAX_COACHING_NOTES_LEN);
+                parse_opt_string(raw_ex.coaching_notes.as_ref(), MAX_COACHING_NOTES_LEN);
 
             entry.1.push(AiPlanDraftExercise {
                 exercise_id: catalog_ex.id,
@@ -508,6 +553,48 @@ mod tests {
         // Hallucinated exercise dropped with warning
         assert_eq!(draft.validation_warnings.len(), 1);
         assert!(draft.validation_warnings[0].contains("Dragon Flag"));
+    }
+
+    #[test]
+    fn coerces_llm_string_ranges_and_bodyweight_values_without_failing() {
+        let (bench_id, _, run_id, catalog) = sample_catalog();
+        let raw = format!(
+            r#"{{
+              "name": "3-Day Full Body",
+              "split_type": "full_body",
+              "days": [
+                {{
+                  "day_index": "1",
+                  "day_label": "Full Body A",
+                  "exercises": [
+                    {{
+                      "exercise_id": "{bench_id}",
+                      "target_sets": "3",
+                      "target_reps": "8-10",
+                      "target_weight_kg": "bodyweight",
+                      "rest_seconds": "60-90s"
+                    }},
+                    {{
+                      "exercise_id": "{run_id}",
+                      "target_duration_minutes": "20 min",
+                      "target_distance_km": "3.5 km"
+                    }}
+                  ]
+                }}
+              ]
+            }}"#
+        );
+
+        let draft = validate_and_enrich_draft(&raw, &catalog).unwrap();
+        assert_eq!(draft.days.len(), 1);
+        let strength = &draft.days[0].exercises[0];
+        assert_eq!(strength.target_sets, Some(3));
+        assert_eq!(strength.target_weight_kg, Some(0.0));
+        assert_eq!(strength.rest_seconds, Some(60));
+
+        let cardio = &draft.days[0].exercises[1];
+        assert_eq!(cardio.target_duration_minutes, Some(20));
+        assert_eq!(cardio.target_distance_km, Some(3.5));
     }
 
     #[test]

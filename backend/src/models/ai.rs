@@ -150,6 +150,16 @@ pub struct SaveAiDraftRequest {
     pub description: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct AiGeneratePlanResponse {
+    pub draft: AiPlanDraft,
+    pub message: AiMessageRow,
+    pub daily_used: i64,
+    pub daily_limit: i64,
+    pub remaining: i64,
+    pub user_turn_count: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::AccessRole;

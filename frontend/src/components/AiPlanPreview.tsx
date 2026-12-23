@@ -17,6 +17,8 @@ import type { AiPlanDraft, SavedPlanWithExercises } from '../types'
 interface AiPlanPreviewProps {
   draft: AiPlanDraft | null
   generating: boolean
+  canGeneratePlan: boolean
+  planReady: boolean
   saving: boolean
   savedPlan: SavedPlanWithExercises | null
   saveError: string | null
@@ -25,6 +27,7 @@ interface AiPlanPreviewProps {
   savedLimit: number
   targetLabel: string
   profileHints: string[]
+  onGeneratePlan: () => Promise<void>
   onSaveToMyPlans: (customName: string) => Promise<void>
   onOpenSavedInEditor: (plan: SavedPlanWithExercises) => void
   onBackToPlans: () => void
@@ -47,6 +50,8 @@ function formatRest(seconds: number | null | undefined): string | null {
 export function AiPlanPreview({
   draft,
   generating,
+  canGeneratePlan,
+  planReady,
   saving,
   savedPlan,
   saveError,
@@ -55,6 +60,7 @@ export function AiPlanPreview({
   savedLimit,
   targetLabel,
   profileHints,
+  onGeneratePlan,
   onSaveToMyPlans,
   onOpenSavedInEditor,
   onBackToPlans,
@@ -107,11 +113,25 @@ export function AiPlanPreview({
             Live Plan Preview
           </h3>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
-            Discuss your goals in the chat. Once AI Coach proposes a weekly plan, the full
-            day-by-day structure appears here so you can review and save it as{' '}
-            <span className="font-semibold text-slate-700 dark:text-slate-200">From AI Coach</span>.
+            Discuss your goals in the chat. Once you agree on the plan proposal, click below (or
+            reply <span className="font-semibold text-slate-700 dark:text-slate-200">&ldquo;Yes&rdquo;</span>)
+            to compile the strict catalog-validated preview.
           </p>
         </div>
+        {canGeneratePlan && (
+          <button
+            type="button"
+            onClick={onGeneratePlan}
+            className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-2xl font-bold text-xs sm:text-sm shadow-md transition-all ${
+              planReady
+                ? 'bg-gradient-to-r from-emerald-600 to-teal-500 hover:from-emerald-500 hover:to-teal-400 text-white shadow-emerald-600/25'
+                : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/20'
+            }`}
+          >
+            <Sparkles className="w-4 h-4" />
+            Generate Plan Preview
+          </button>
+        )}
         {profileHints.length > 0 && (
           <div className="w-full max-w-sm rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 p-3.5 text-left space-y-2">
             <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -160,6 +180,17 @@ export function AiPlanPreview({
               </p>
             )}
           </div>
+          {canGeneratePlan && (
+            <button
+              type="button"
+              onClick={onGeneratePlan}
+              title="Re-compile the structured plan preview from the latest discussion"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 border border-slate-200 dark:border-slate-700 hover:border-emerald-300 dark:hover:border-emerald-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold flex-shrink-0 transition-all"
+            >
+              <Sparkles className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+              Refresh
+            </button>
+          )}
         </div>
 
         {draft.validation_warnings.length > 0 && (

@@ -1,14 +1,19 @@
-//! OpenAI-compatible streaming LLM client (defaulting to Google Gemini API)
-//! and incremental `<plan_json>...</plan_json>` stream splitter.
+//! OpenAI-compatible LLM client (defaulting to Google Gemini API):
+//!   - Streaming conversational completion + `<ready_for_plan/>` & `<plan_json>` stream splitter
+//!   - Dedicated structured-output JSON plan generation (`response_format: json_schema` with
+//!     automatic `json_object` fallback and `finish_reason == "length"` truncation detection)
 
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
 use crate::{config::AiConfig, errors::AppError, services::ai_prompt::LlmChatMessage};
 
 const OPEN_TAG: &str = "<plan_json>";
 const CLOSE_TAG: &str = "</plan_json>";
+const READY_TAG: &str = "<ready_for_plan/>";
+const MAX_CONTROL_TAG_LEN: usize = READY_TAG.len();
 
 #[derive(Debug, Clone, Default)]
 pub struct TokenUsage {
@@ -20,20 +25,23 @@ pub struct TokenUsage {
 pub enum StreamEventOut {
     Token(String),
     DraftStarted,
+    PlanReady,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SplitResult {
     pub assistant_text: String,
     pub raw_plan_json: Option<String>,
+    pub plan_ready: bool,
 }
 
-/// Incremental UTF-8-safe state machine that streams prose before `<plan_json>`
-/// while buffering JSON payload silently inside `<plan_json>...</plan_json>`.
+/// Incremental UTF-8-safe state machine that streams prose while stripping
+/// `<ready_for_plan/>` and buffering any `<plan_json>...</plan_json>` payload silently.
 #[derive(Debug, Default)]
 pub struct PlanStreamSplitter {
     in_plan_block: bool,
     plan_closed: bool,
+    plan_ready: bool,
     pending: String,
     assistant_text: String,
     plan_buffer: String,
@@ -47,12 +55,7 @@ impl PlanStreamSplitter {
     /// Feeds an incoming text delta and returns zero or more outbound events.
     pub fn push(&mut self, delta: &str) -> Vec<StreamEventOut> {
         let mut events = Vec::new();
-        if delta.is_empty() {
-            return events;
-        }
-
-        if self.plan_closed {
-            // Ignore any stray trailing text after </plan_json> (or keep quiet)
+        if delta.is_empty() || self.plan_closed {
             return events;
         }
 
@@ -60,23 +63,40 @@ impl PlanStreamSplitter {
 
         loop {
             if !self.in_plan_block {
-                if let Some(pos) = self.pending.find(OPEN_TAG) {
-                    let before = self.pending[..pos].to_string();
-                    if !before.is_empty() {
-                        self.assistant_text.push_str(&before);
-                        events.push(StreamEventOut::Token(before));
+                let ready_pos = self.pending.find(READY_TAG);
+                let plan_pos = self.pending.find(OPEN_TAG);
+
+                match (ready_pos, plan_pos) {
+                    (Some(r_pos), p_opt) if p_opt.map(|p| r_pos < p).unwrap_or(true) => {
+                        let before = self.pending[..r_pos].to_string();
+                        if !before.is_empty() {
+                            self.assistant_text.push_str(&before);
+                            events.push(StreamEventOut::Token(before));
+                        }
+                        self.pending = self.pending[r_pos + READY_TAG.len()..].to_string();
+                        if !self.plan_ready {
+                            self.plan_ready = true;
+                            events.push(StreamEventOut::PlanReady);
+                        }
+                        continue;
                     }
-                    let after_idx = pos + OPEN_TAG.len();
-                    let rest = self.pending[after_idx..].to_string();
-                    self.pending = rest;
-                    self.in_plan_block = true;
-                    events.push(StreamEventOut::DraftStarted);
-                    continue;
+                    (_, Some(p_pos)) => {
+                        let before = self.pending[..p_pos].to_string();
+                        if !before.is_empty() {
+                            self.assistant_text.push_str(&before);
+                            events.push(StreamEventOut::Token(before));
+                        }
+                        self.pending = self.pending[p_pos + OPEN_TAG.len()..].to_string();
+                        self.in_plan_block = true;
+                        events.push(StreamEventOut::DraftStarted);
+                        continue;
+                    }
+                    _ => {}
                 }
 
-                // Keep a trailing window up to OPEN_TAG.len() - 1 bytes on a UTF-8 char boundary
-                // in case `<plan_json>` is split across chunk boundaries.
-                let keep_bytes = OPEN_TAG.len().saturating_sub(1);
+                // Keep a trailing window up to MAX_CONTROL_TAG_LEN - 1 bytes on a UTF-8 char boundary
+                // so tags split across chunks never leak into the chat stream.
+                let keep_bytes = MAX_CONTROL_TAG_LEN.saturating_sub(1);
                 if self.pending.len() > keep_bytes {
                     let mut split_at = self.pending.len() - keep_bytes;
                     while split_at > 0 && !self.pending.is_char_boundary(split_at) {
@@ -120,7 +140,20 @@ impl PlanStreamSplitter {
     pub fn finish(mut self) -> (Vec<StreamEventOut>, SplitResult) {
         let mut events = Vec::new();
         if !self.in_plan_block {
-            if !self.pending.is_empty() {
+            if let Some(r_pos) = self.pending.find(READY_TAG) {
+                let before = self.pending[..r_pos].to_string();
+                let after = self.pending[r_pos + READY_TAG.len()..].to_string();
+                let combined = format!("{}{}", before, after);
+                self.pending.clear();
+                if !combined.is_empty() {
+                    self.assistant_text.push_str(&combined);
+                    events.push(StreamEventOut::Token(combined));
+                }
+                if !self.plan_ready {
+                    self.plan_ready = true;
+                    events.push(StreamEventOut::PlanReady);
+                }
+            } else if !self.pending.is_empty() {
                 let tail = std::mem::take(&mut self.pending);
                 self.assistant_text.push_str(&tail);
                 events.push(StreamEventOut::Token(tail));
@@ -146,6 +179,7 @@ impl PlanStreamSplitter {
             SplitResult {
                 assistant_text: self.assistant_text.trim().to_string(),
                 raw_plan_json,
+                plan_ready: self.plan_ready,
             },
         )
     }
@@ -158,6 +192,8 @@ struct ChatCompletionRequest<'a> {
     stream: bool,
     max_tokens: u32,
     temperature: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_format: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -186,22 +222,100 @@ struct ChunkUsage {
     completion_tokens: Option<i32>,
 }
 
+#[derive(Debug, Deserialize)]
+struct NonStreamCompletionResponse {
+    #[serde(default)]
+    choices: Vec<NonStreamChoice>,
+    #[serde(default)]
+    usage: Option<ChunkUsage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct NonStreamChoice {
+    #[serde(default)]
+    message: NonStreamMessage,
+    #[serde(default)]
+    finish_reason: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct NonStreamMessage {
+    #[serde(default)]
+    content: Option<String>,
+}
+
 #[derive(Debug)]
 pub struct StreamCompletionOutcome {
     pub split: SplitResult,
     pub usage: TokenUsage,
 }
 
-/// Streams a chat completion from the configured OpenAI-compatible LLM endpoint
-/// (defaulting to Google Gemini API), forwarding incremental `StreamEventOut` items
-/// over `tx` and returning the complete prose + optional `<plan_json>` payload.
-pub async fn stream_chat_completion(
-    http_client: &reqwest::Client,
-    ai_config: &AiConfig,
-    messages: &[LlmChatMessage],
-    tx: &mpsc::Sender<StreamEventOut>,
-) -> Result<StreamCompletionOutcome, AppError> {
-    let api_key = ai_config
+#[derive(Debug)]
+pub struct StructuredPlanOutcome {
+    pub raw_json: String,
+    pub usage: TokenUsage,
+}
+
+/// Gemini OpenAI-compatible strict JSON Schema for a weekly plan draft.
+/// Uses simple primitive types and omits optional fields from `required` (avoiding
+/// union/anyOf keywords that Gemini's OpenAI compatibility wrapper rejects).
+pub fn weekly_plan_response_format_schema() -> Value {
+    json!({
+        "type": "json_schema",
+        "json_schema": {
+            "name": "weekly_plan_draft",
+            "schema": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "description": { "type": "string" },
+                    "split_type": {
+                        "type": "string",
+                        "enum": ["push_pull_legs", "upper_lower", "bro_split", "full_body", "custom"]
+                    },
+                    "days": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "day_index": { "type": "integer" },
+                                "day_label": { "type": "string" },
+                                "exercises": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "exercise_id": { "type": "string" },
+                                            "exercise_name": { "type": "string" },
+                                            "target_sets": { "type": "integer" },
+                                            "target_reps": { "type": "string" },
+                                            "target_weight_kg": { "type": "number" },
+                                            "target_duration_minutes": { "type": "integer" },
+                                            "target_distance_km": { "type": "number" },
+                                            "target_intensity": { "type": "string" },
+                                            "superset_group": { "type": "string" },
+                                            "rest_seconds": { "type": "integer" },
+                                            "coaching_notes": { "type": "string" }
+                                        },
+                                        "required": ["exercise_id", "exercise_name"],
+                                        "additionalProperties": false
+                                    }
+                                }
+                            },
+                            "required": ["day_index", "day_label", "exercises"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["name", "split_type", "days"],
+                "additionalProperties": false
+            }
+        }
+    })
+}
+
+fn require_api_key(ai_config: &AiConfig) -> Result<&str, AppError> {
+    ai_config
         .llm_api_key
         .as_deref()
         .map(str::trim)
@@ -211,7 +325,18 @@ pub async fn stream_chat_completion(
                 "AI Plan Builder is not configured on the server yet (missing LLM_API_KEY)."
                     .to_string(),
             )
-        })?;
+        })
+}
+
+/// Step 1: Streams a conversational chat completion from the configured OpenAI-compatible
+/// LLM endpoint (defaulting to Google Gemini API).
+pub async fn stream_chat_completion(
+    http_client: &reqwest::Client,
+    ai_config: &AiConfig,
+    messages: &[LlmChatMessage],
+    tx: &mpsc::Sender<StreamEventOut>,
+) -> Result<StreamCompletionOutcome, AppError> {
+    let api_key = require_api_key(ai_config)?;
 
     let payload = ChatCompletionRequest {
         model: &ai_config.llm_model,
@@ -219,6 +344,7 @@ pub async fn stream_chat_completion(
         stream: true,
         max_tokens: ai_config.max_output_tokens,
         temperature: 0.4,
+        response_format: None,
     };
 
     let response = http_client
@@ -305,7 +431,6 @@ pub async fn stream_chat_completion(
         }
     }
 
-    // Flush any remaining partial SSE line
     let trailing = line_buf.trim();
     if let Some(data) = trailing.strip_prefix("data:") {
         let data = data.trim();
@@ -330,12 +455,131 @@ pub async fn stream_chat_completion(
     Ok(StreamCompletionOutcome { split, usage })
 }
 
+async fn send_structured_request(
+    http_client: &reqwest::Client,
+    ai_config: &AiConfig,
+    api_key: &str,
+    messages: &[LlmChatMessage],
+    response_format: Value,
+) -> Result<reqwest::Response, AppError> {
+    let payload = ChatCompletionRequest {
+        model: &ai_config.llm_model,
+        messages,
+        stream: false,
+        max_tokens: ai_config.max_output_tokens,
+        temperature: 0.1,
+        response_format: Some(response_format),
+    };
+
+    http_client
+        .post(&ai_config.llm_base_url)
+        .bearer_auth(api_key)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| {
+            tracing::error!("Failed to connect to LLM provider for structured plan: {:?}", e);
+            AppError::ServiceUnavailable(
+                "Could not reach the AI service to generate the plan preview. Please try again."
+                    .to_string(),
+            )
+        })
+}
+
+/// Step 2: Dedicated JSON-only structured output request (`response_format: json_schema`,
+/// automatically falling back to `json_object` if a provider rejects `json_schema` with 400).
+pub async fn generate_structured_plan_json(
+    http_client: &reqwest::Client,
+    ai_config: &AiConfig,
+    messages: &[LlmChatMessage],
+) -> Result<StructuredPlanOutcome, AppError> {
+    let api_key = require_api_key(ai_config)?;
+
+    let mut response = send_structured_request(
+        http_client,
+        ai_config,
+        api_key,
+        messages,
+        weekly_plan_response_format_schema(),
+    )
+    .await?;
+
+    // Automatic portability fallback if an upstream model/endpoint rejects `json_schema` with 400
+    if response.status().as_u16() == 400 {
+        let first_err = response.text().await.unwrap_or_default();
+        tracing::warn!(
+            body = %first_err.chars().take(400).collect::<String>(),
+            "Upstream rejected json_schema response_format; retrying with json_object"
+        );
+        response = send_structured_request(
+            http_client,
+            ai_config,
+            api_key,
+            messages,
+            json!({ "type": "json_object" }),
+        )
+        .await?;
+    }
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        tracing::error!(
+            status = %status,
+            body = %body.chars().take(500).collect::<String>(),
+            "LLM provider returned error status during structured plan generation"
+        );
+        return Err(if status.as_u16() == 429 {
+            AppError::TooManyRequests(
+                "The AI provider is temporarily rate-limited. Please retry shortly.".to_string(),
+            )
+        } else {
+            AppError::ServiceUnavailable(
+                "The AI service returned an error while generating the plan preview.".to_string(),
+            )
+        });
+    }
+
+    let parsed: NonStreamCompletionResponse = response.json().await.map_err(|e| {
+        tracing::error!("Failed to decode structured LLM JSON response: {:?}", e);
+        AppError::ServiceUnavailable("Failed to decode AI plan preview response.".to_string())
+    })?;
+
+    let choice = parsed.choices.into_iter().next().ok_or_else(|| {
+        AppError::ServiceUnavailable("AI service returned an empty plan response.".to_string())
+    })?;
+
+    if choice.finish_reason.as_deref() == Some("length") {
+        tracing::warn!("Structured plan generation stopped due to max_tokens length limit");
+        return Err(AppError::BadRequest(
+            "The generated plan was too large for the token limit. Ask the AI for slightly fewer exercises or shorter notes and try generating again."
+                .to_string(),
+        ));
+    }
+
+    let raw_json = choice
+        .message
+        .content
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            AppError::ServiceUnavailable("AI service returned empty plan content.".to_string())
+        })?;
+
+    let usage = TokenUsage {
+        prompt_tokens: parsed.usage.as_ref().and_then(|u| u.prompt_tokens),
+        completion_tokens: parsed.usage.as_ref().and_then(|u| u.completion_tokens),
+    };
+
+    Ok(StructuredPlanOutcome { raw_json, usage })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{PlanStreamSplitter, StreamEventOut};
+    use super::{weekly_plan_response_format_schema, PlanStreamSplitter, StreamEventOut};
 
     #[test]
-    fn streams_prose_only_without_plan_block() {
+    fn streams_prose_only_without_control_tags() {
         let mut splitter = PlanStreamSplitter::new();
         let mut emitted = String::new();
 
@@ -356,6 +600,41 @@ mod tests {
         assert_eq!(emitted, "Hello! What days can you train? 🏋️");
         assert_eq!(result.assistant_text, "Hello! What days can you train? 🏋️");
         assert_eq!(result.raw_plan_json, None);
+        assert!(!result.plan_ready);
+    }
+
+    #[test]
+    fn strips_ready_for_plan_tag_even_across_single_char_chunks() {
+        let full = "Would you like me to generate the plan preview?\n<ready_for_plan/>";
+        let mut splitter = PlanStreamSplitter::new();
+        let mut emitted = String::new();
+        let mut ready_events = 0;
+
+        for ch in full.chars() {
+            for evt in splitter.push(&ch.to_string()) {
+                match evt {
+                    StreamEventOut::Token(t) => emitted.push_str(&t),
+                    StreamEventOut::PlanReady => ready_events += 1,
+                    StreamEventOut::DraftStarted => {}
+                }
+            }
+        }
+        let (tail, result) = splitter.finish();
+        for evt in tail {
+            match evt {
+                StreamEventOut::Token(t) => emitted.push_str(&t),
+                StreamEventOut::PlanReady => ready_events += 1,
+                StreamEventOut::DraftStarted => {}
+            }
+        }
+
+        assert_eq!(ready_events, 1);
+        assert!(result.plan_ready);
+        assert!(!emitted.contains("<ready_for_plan/>"));
+        assert_eq!(
+            result.assistant_text,
+            "Would you like me to generate the plan preview?"
+        );
     }
 
     #[test]
@@ -371,6 +650,7 @@ mod tests {
                 match evt {
                     StreamEventOut::Token(t) => emitted.push_str(&t),
                     StreamEventOut::DraftStarted => draft_started_count += 1,
+                    StreamEventOut::PlanReady => {}
                 }
             }
         }
@@ -394,23 +674,14 @@ mod tests {
 
     #[test]
     fn handles_multibyte_utf8_near_tag_boundary() {
-        let full = "Kế hoạch tập luyện 💪<plan_json>{\"ok\":true}</plan_json>";
         let mut splitter = PlanStreamSplitter::new();
         let mut emitted = String::new();
 
-        for evt in splitter.push("Kế hoạch ") {
-            if let StreamEventOut::Token(t) = evt {
-                emitted.push_str(&t);
-            }
-        }
-        for evt in splitter.push("tập luyện 💪<plan_") {
-            if let StreamEventOut::Token(t) = evt {
-                emitted.push_str(&t);
-            }
-        }
-        for evt in splitter.push("json>{\"ok\":true}</plan_json>") {
-            if let StreamEventOut::Token(t) = evt {
-                emitted.push_str(&t);
+        for piece in ["Kế hoạch ", "tập luyện 💪<ready_", "for_plan/>"] {
+            for evt in splitter.push(piece) {
+                if let StreamEventOut::Token(t) = evt {
+                    emitted.push_str(&t);
+                }
             }
         }
         let (tail, result) = splitter.finish();
@@ -421,8 +692,15 @@ mod tests {
         }
 
         assert_eq!(emitted, "Kế hoạch tập luyện 💪");
-        assert_eq!(result.assistant_text, "Kế hoạch tập luyện 💪");
-        assert_eq!(result.raw_plan_json.as_deref(), Some("{\"ok\":true}"));
-        let _ = full;
+        assert!(result.plan_ready);
+    }
+
+    #[test]
+    fn structured_json_schema_has_no_union_types() {
+        let schema = weekly_plan_response_format_schema();
+        let serialized = schema.to_string();
+        assert_eq!(schema["type"], "json_schema");
+        assert!(!serialized.contains("anyOf"));
+        assert!(!serialized.contains("[\"string\",\"null\"]"));
     }
 }

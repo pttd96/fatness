@@ -63,6 +63,8 @@ export function parseSseBlock(rawBlock: string): AiStreamEvent | null {
       return typeof payload.text === 'string'
         ? { type: 'token', text: payload.text }
         : null
+    case 'plan_ready':
+      return { type: 'plan_ready' }
     case 'draft_generating':
       return { type: 'draft_generating' }
     case 'draft_plan':

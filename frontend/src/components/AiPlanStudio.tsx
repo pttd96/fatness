@@ -75,6 +75,7 @@ export function AiPlanStudio({
   const [streaming, setStreaming] = useState(false)
   const [streamingAssistantText, setStreamingAssistantText] = useState('')
   const [draftGenerating, setDraftGenerating] = useState(false)
+  const [planReady, setPlanReady] = useState(false)
   const [savingDraft, setSavingDraft] = useState(false)
 
   const [chatError, setChatError] = useState<string | null>(null)
@@ -112,6 +113,7 @@ export function AiPlanStudio({
       setActiveConv(full)
       setMessages(full.messages || [])
       setDraft(full.latest_draft_plan ?? null)
+      setPlanReady(Boolean(full.messages?.some((m) => m.role === 'assistant') && !full.latest_draft_plan))
       setSelectedClientId(full.target_client_id || '')
       setHistoryOpen(false)
     } catch (err: any) {
@@ -202,6 +204,7 @@ export function AiPlanStudio({
     setActiveConv(null)
     setMessages([])
     setDraft(null)
+    setPlanReady(false)
     setSavedPlan(null)
     setChatError(null)
     setChatWarning(null)
@@ -297,6 +300,9 @@ export function AiPlanStudio({
               accumulatedText += evt.text
               setStreamingAssistantText(accumulatedText)
               break
+            case 'plan_ready':
+              setPlanReady(true)
+              break
             case 'draft_generating':
               setDraftGenerating(true)
               break
@@ -304,6 +310,7 @@ export function AiPlanStudio({
               receivedDraft = evt.draft
               setDraft(evt.draft)
               setSavedPlan(null)
+              setPlanReady(false)
               setDraftGenerating(false)
               setUnreadPreviewBadge(true)
               break
@@ -336,6 +343,9 @@ export function AiPlanStudio({
               })
               setStreamingAssistantText('')
               setDraftGenerating(false)
+              if (typeof evt.payload.plan_ready === 'boolean') {
+                setPlanReady(evt.payload.plan_ready)
+              }
               setStatus((prev) => ({
                 ...prev,
                 daily_used: evt.payload.daily_used,
@@ -373,6 +383,55 @@ export function AiPlanStudio({
       setStreaming(false)
       setDraftGenerating(false)
       setStreamingAssistantText('')
+    }
+  }
+
+  const handleGeneratePlan = async () => {
+    if (!activeConv || streaming || draftGenerating || turnLimitReached || quotaExhausted || !status.ai_ready) {
+      return
+    }
+    setChatError(null)
+    setChatWarning(null)
+    setSaveError(null)
+    setDraftGenerating(true)
+    try {
+      const res = await api.ai.generatePlan(activeConv.id)
+      setDraft(res.draft)
+      setSavedPlan(null)
+      setPlanReady(false)
+      setUnreadPreviewBadge(true)
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `user-gen-${Date.now()}`,
+          conversation_id: activeConv.id,
+          role: 'user',
+          content: 'Generate structured weekly plan preview.',
+          draft_plan: null,
+          created_at: new Date().toISOString(),
+        },
+        res.message,
+      ])
+      setStatus((prev) => ({
+        ...prev,
+        daily_used: res.daily_used,
+        daily_limit: res.daily_limit,
+        remaining: res.remaining,
+      }))
+      setActiveConv((prev) =>
+        prev
+          ? {
+              ...prev,
+              user_turn_count: res.user_turn_count,
+              latest_draft_plan: res.draft,
+            }
+          : prev
+      )
+      await refreshSidebar()
+    } catch (err: any) {
+      setChatError(err?.message || 'Failed to generate structured plan preview')
+    } finally {
+      setDraftGenerating(false)
     }
   }
 
@@ -706,6 +765,26 @@ export function AiPlanStudio({
             </div>
           )}
 
+          {/* Step 2 CTA Banner when AI proposed a plan */}
+          {planReady && !streaming && !draftGenerating && !turnLimitReached && !quotaExhausted && status.ai_ready && (
+            <div className="px-4 pb-2">
+              <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="text-xs text-emerald-900 dark:text-emerald-200 font-semibold flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
+                  <span>Ready to build the structured weekly plan preview?</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleGeneratePlan}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-sm flex-shrink-0 transition-all"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Generate Plan Preview
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Composer */}
           <div className="p-3 sm:p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/90 space-y-2">
             {(turnLimitReached || quotaExhausted) && (
@@ -782,6 +861,16 @@ export function AiPlanStudio({
           <AiPlanPreview
             draft={draft}
             generating={draftGenerating}
+            canGeneratePlan={
+              Boolean(activeConv) &&
+              messages.some((m) => m.role === 'assistant') &&
+              !streaming &&
+              !draftGenerating &&
+              !turnLimitReached &&
+              !quotaExhausted &&
+              status.ai_ready
+            }
+            planReady={planReady}
             saving={savingDraft}
             savedPlan={savedPlan}
             saveError={saveError}
@@ -790,6 +879,7 @@ export function AiPlanStudio({
             savedLimit={savedLimit}
             targetLabel={targetLabel}
             profileHints={profileHints}
+            onGeneratePlan={handleGeneratePlan}
             onSaveToMyPlans={handleSaveToMyPlans}
             onOpenSavedInEditor={onOpenSavedInEditor}
             onBackToPlans={onBack}

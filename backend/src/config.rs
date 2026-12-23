@@ -13,7 +13,7 @@ pub const DEFAULT_RATE_LIMIT_BURST: u32 = 40;
 pub const DEFAULT_LLM_BASE_URL: &str =
     "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
 pub const DEFAULT_LLM_MODEL: &str = "gemini-4-hydrogen";
-pub const DEFAULT_AI_MAX_OUTPUT_TOKENS: u32 = 4096;
+pub const DEFAULT_AI_MAX_OUTPUT_TOKENS: u32 = 8192;
 pub const DEFAULT_AI_DAILY_LIMIT_VIP: i64 = 20;
 pub const DEFAULT_AI_DAILY_LIMIT_ADMIN: i64 = 100;
 pub const DEFAULT_AI_GLOBAL_DAILY_LIMIT: i64 = 200;

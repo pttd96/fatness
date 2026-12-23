@@ -191,6 +191,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             post(handlers::ai::send_message),
         )
         .route(
+            "/ai/conversations/{id}/generate-plan",
+            post(handlers::ai::generate_conversation_plan),
+        )
+        .route(
             "/ai/conversations/{id}/save",
             post(handlers::ai::save_conversation_draft),
         )
